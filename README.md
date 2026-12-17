@@ -1,158 +1,176 @@
-# Financial Product Security & Automated Vulnerability Research
+# Meridian
 
-Version 0.1.0 — Week 1 educational FastAPI prototype with input-hardening fixes.
+**AI-Assisted Financial Product Security & Transaction Platform · v0.2.0**
 
-Creates simulated USD accounts and retrieves their details and balances. No real
-money moves. This API has no authentication or authorization: anyone who can
-reach it and knows an account ID can read that account. Use synthetic data and
-run locally. It is not production-ready.
+Meridian follows a simulated USD payment from a customer's request to its two ledger entries, then into an analyst's investigation. The same PostgreSQL transaction records the payment, its balance changes and the evidence behind any alert. A human can request a structured review and decide what to do next.
 
-## Setup (PowerShell)
+[Run locally](#run-locally) · [Two-minute demo](#two-minute-demo) · [Security model](SECURITY.md) · [Verification](VERIFICATION.md) · [Learning guide](LEARNING_GUIDE.md)
 
-Use Python 3.12 or newer. From this project folder:
+![Financial overview with simulated account balances, transaction volume and posted activity](docs/overview.png)
 
-```powershell
+This is a local portfolio project. Use synthetic data only. It has no banking connections, real money movement or validated fraud model. The default investigation provider is deterministic and makes no external model calls.
+
+## Run locally
+
+Use a checkout containing v0.2.0, Python 3.12 and Docker with Compose. Run these commands from the repository root. The first starts a local configuration with randomly generated passwords and preserves an existing `.env`. The second builds the React client, starts PostgreSQL, applies migrations and seeds the explicitly enabled development demo.
+
+```sh
+python scripts/configure_demo.py
+docker compose up --build --wait
+```
+
+Open [Meridian](http://127.0.0.1:8000) and choose **Open analyst demo**. The API and built frontend share one origin. Only the web port is published, on loopback. [API explorer](http://127.0.0.1:8000/docs) · [OpenAPI JSON](http://127.0.0.1:8000/openapi.json)
+
+```sh
+docker compose ps
+docker compose exec web python -m alembic current
+docker compose exec web python -m alembic upgrade head
+docker compose exec web python -m app.seed
+docker compose down
+```
+
+The database lives in a named volume. Repeating the seed preserves existing activity. Keep `.env` with the volume. Changing an initialization password in the file does not change an existing database role. For a second, clean rehearsal, start with a separate Compose project name using `docker compose -p meridian-review up --build --wait` after stopping the first stack. Use the same `-p` option for subsequent commands.
+
+**Verification scope** — The native PostgreSQL application and browser workflows ran on Windows. Compose configuration and workflow lint passed locally. Container execution and hosted GitHub Actions remain unverified. See [the verification record](VERIFICATION.md).
+
+### Native development
+
+Use Python 3.12, Node.js 24 with npm, and PostgreSQL 17. Provision a login that owns two local databases, `meridian` and `meridian_test`, with permission to create schemas and functions. Use separate, disposable data for tests. These Bash commands use an existing PostgreSQL password file or another local libpq credential mechanism. Supply the matching database role and port for your own server. Keep passwords out of command history.
+
+```sh
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+. .venv/bin/activate
+python -m pip install -r requirements-lock.txt
+npm --prefix frontend ci
+npm --prefix frontend run build
+export DATABASE_URL=postgresql+psycopg://meridian@127.0.0.1:5432/meridian
+export TEST_DATABASE_URL=postgresql+psycopg://meridian@127.0.0.1:5432/meridian_test
+export APP_ENV=development DEMO_MODE=true AI_PROVIDER=demo
+python -m scripts.start
 ```
 
-No environment activation is required. For the exact verified dependency versions,
-install `requirements-lock.txt` instead of `requirements-dev.txt`. Python 3.12 is
-the locally verified and CI-configured version; newer versions are not yet tested.
+In PowerShell, use `.\.venv\Scripts\Activate.ps1`, `npm.cmd`, and assignments such as `$env:APP_ENV = "development"`. Native startup reads the process environment. Compose reads `.env`. To run the pieces separately use `python -m alembic upgrade head`, `python -m app.seed` and `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log`. For frontend work, run `npm --prefix frontend run dev` in a second terminal. The dev server proxies API requests to port 8000.
 
-## Run
+## Two-minute demo
 
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload --no-proxy-headers
+Use a fresh seed and the supplied thresholds. Initial fixture amounts and relative dates are deterministic. Event IDs, credentials and absolute timestamps vary. Opening the demo signs in as the synthetic analyst Alex Morgan. There is no shared demo password.
+
+1. **Overview** shows three accounts totaling **$58,883.00**, 37 postings and five initial alerts. Change the chart period or inspect a point with the arrow keys. Gross volume counts each visible posting once, including transfers between your own accounts.
+2. Select **New transfer**, leave **Operating account** and **Treasury reserve** selected, enter `12.50` and confirm. Open the new row in **Recent activity**. Verify −$12.50 and +$12.50 with $0.00 net change. Close the dialog.
+3. Choose **Simulate large transfer** and confirm **$7,500**. This posts a real entry in the simulation and opens the newly generated **Large transaction** alert. The $5,000 rule contributes 70 points, giving high severity. Extra activity within the same minute may trigger additional rules.
+4. Expand the evidence event. Use **Ledger** to compare the transaction with the signed entries. Change the status to **Investigating**.
+5. Choose **Run investigation**. The demo report cites the event and transaction. Compare its suggested checks with its stated uncertainty. Generating a report leaves balances and case status alone.
+6. Visit **Operations**, **Event timeline** and **Investigations** to find the saved review. Use **Alerts** to filter by severity or status, or paste the full copied ID into search.
+
+The screenshots below came from the browser test against seeded PostgreSQL data. The first overview predates the two new transfers. The operations and case views follow them.
+
+![Operations dashboard with severity counts, flagged transfers and audit events](docs/operations.png)
+
+![Investigation showing the source transaction, risk score, cited evidence and demo provider](docs/investigation.png)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    B["React + TypeScript"] -->|"Same origin, HttpOnly cookie"| A["FastAPI + request validation"]
+    A --> U["Session, ownership and role checks"]
+    U --> P["Posting service"]
+    P -->|"Actor and wallet locks"| D[("PostgreSQL 17")]
+    P --> E["Audit events and deterministic rules"]
+    U --> E
+    E -->|"Events and alerts"| D
+    U --> S["Analyst case workspace"]
+    S -->|"Read evidence"| D
+    S --> M["Minimized context"]
+    M --> T["Keyless demo"]
+    M -.->|"Optional HTTPS"| L["Compatible LLM endpoint"]
+    T --> V["Schema and citation validation"]
+    L --> V
+    V -->|"Recheck session, save report"| D
 ```
 
-Interactive API documentation: <http://127.0.0.1:8000/docs>
-OpenAPI schema: <http://127.0.0.1:8000/openapi.json>
-Stop the server with Ctrl+C. Use one worker because storage is process-local.
-Reloading or restarting the server discards all accounts.
+One FastAPI process serves the Vite build and synchronous API. SQLAlchemy manages transactions over psycopg. Alembic owns the schema and PostgreSQL triggers. The risk engine runs locally and never waits on a model. The analyst initiates the optional outbound request after the database transaction has closed.
 
-## Try the API (another PowerShell window)
+| Repository path | What lives there |
+| --- | --- |
+| [app/main.py](app/main.py), [middleware.py](app/middleware.py), [models.py](app/models.py) | Application factory, trusted hosts, shared errors, body parsing and account schemas |
+| [app/auth.py](app/auth.py), [config.py](app/config.py) | Registration, session lifecycle, roles and environment gates |
+| [app/db.py](app/db.py), [repository.py](app/repository.py), [migrations/](migrations/) | Relational model, scoped account queries, initial schema and deferred integrity checks |
+| [app/payments.py](app/payments.py), [seed.py](app/seed.py) | Idempotent deposits and transfers, history, ledger details and synthetic fixtures |
+| [app/audit.py](app/audit.py), [detection.py](app/detection.py) | Structured events, rejection logging, time windows, scoring and deduplication |
+| [app/security.py](app/security.py), [investigation.py](app/investigation.py) | Case review, administrator reconciliation, provider adapter and validation |
+| [frontend/src/](frontend/src/) | Session and dashboard shell, finance views, volume chart, security workspace, API client and styles |
+| [tests/](tests/), [frontend/e2e/](frontend/e2e/), [scripts/](scripts/) | PostgreSQL fixtures, API and browser tests, setup, smoke and scan utilities |
+| [Dockerfile](Dockerfile), [compose.yaml](compose.yaml), [workflow](.github/workflows/tests.yml) | Multi-stage build, local services and CI |
+| [app/store.py](app/store.py) | Original process-local example retained for comparison. Runtime storage uses PostgreSQL. |
 
-```powershell
-Invoke-RestMethod http://127.0.0.1:8000/health
-$account = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/accounts -ContentType 'application/json' -Body '{"owner":"Test User","currency":"USD"}'
-$account
-Invoke-RestMethod "http://127.0.0.1:8000/accounts/$($account.account_id)"
-Invoke-RestMethod "http://127.0.0.1:8000/accounts/$($account.account_id)/balance"
+### Data model and transaction integrity
+
+The eight application tables are `users`, `sessions`, `accounts`, `transactions`, `ledger_entries`, `security_events`, `security_alerts` and `investigations`. Foreign keys bind sessions and accounts to users, postings to the actor and accounts, and signed legs to postings. Alerts reference their triggering event, optionally an account and transaction, plus a bounded set of evidence IDs. Reports retain the analyst, provider, model, timestamp and validated JSON.
+
+- **Amounts** use integer USD cents. The API accepts 1 through 100,000,000 cents per posting and caps a customer balance at 9,000,000,000,000 cents. The `owner` label is descriptive. The authenticated user ID controls access.
+- **Concurrency** uses an actor row lock for the idempotency decision, then locks both account rows in ID order before checking funds. Unrelated users can still contend on the shared simulated funding account.
+- **Idempotency** uses a unique actor and key digest. A successful repeat returns the original transaction with `replayed: true`. Changing the amount, destination or source under that key returns 409. Rejected attempts do not reserve a key. Keep the retry dialog open if the confirmation is lost.
+- **Double entry** subtracts from the source and adds to the destination. Deposits debit `system_funding`, the only account allowed a negative balance. Deferred triggers require the exact two opposite legs and check each touched balance against the sum of its ledger. Posted transactions and ledger entries reject ordinary updates and deletes.
+- **Rollback** discards partial financial work. A separate transaction records recognized business rejections and posting failures when the database is available. A full database outage can also prevent audit writes.
+
+### Threat model and investigation boundary
+
+Customers may supply arbitrary IDs, replay requests or send conflicting instructions concurrently. A browser may submit malformed or cross-origin requests. The database operator and application host are trusted. The optional model endpoint is a separate disclosure boundary. Its output is untrusted.
+
+The service uses Argon2id password hashes, expiring opaque sessions stored as digests, ownership checks and distinct analyst and administrator gates. Non-UTF-8 input, invalid JSON, unsafe name characters and oversized bodies are rejected without echoing their contents. The API disables slash redirects, restricts Host values and returns relative account locations. See [SECURITY.md](SECURITY.md) for the role matrix, controls and remaining risks.
+
+**Default detection rules** use a 60-second window. Scores add up to a maximum of 100. Low is below 40, medium starts at 40, high at 65 and critical at 90. These are review priorities with no calibrated probability interpretation.
+
+| Rule | Default condition | Points |
+| --- | --- | ---: |
+| Large amount | Deposit or transfer of at least $5,000 | 70 |
+| Rapid transfers | Third transfer by one actor in the window | 45 |
+| Failed logins | Third failure for one normalized username digest | 55 |
+| Repeated denials | Third denied account or transaction lookup by one actor | 65 |
+| Fast outflow | Outgoing transfer at least 80% of that account's latest in-window deposit | 55 |
+| Replay / key conflict | Successful instruction repeated / changed under its existing key | 25 / 50 |
+
+Repeated matches with the same subject and rule list are suppressed within the window. Replay and conflict suppression also uses the payment ID. Large postings remain individually reviewable. The audit retains repeated events. Configure thresholds with [the environment example](.env.example).
+
+**Provider choice** defaults to `AI_PROVIDER=demo`. The application renders a labeled deterministic report from evidence. An operator can explicitly configure `AI_PROVIDER=compatible`, a complete HTTPS chat-completions endpoint in `AI_URL`, `AI_MODEL` and a server-only `AI_API_KEY`. This mode can transmit data and incur charges. The demo requires none of those credentials. Use an approved provider that accepts JSON-object mode and `max_tokens`. Never place secrets in a frontend variable.
+
+Only allowlisted rule names, scores, categories, timestamps, amounts, currency and opaque evidence IDs enter the context. The adapter caps context at 4,096 bytes, requests at most 1,000 output tokens, allows two total attempts on transient failure and bounds the response size. Pydantic checks the report and verifies every citation against supplied evidence. The server rechecks session and privilege before saving. A failed review returns 503 and leaves the evidence accessible for manual review. A human controls case status. Neither provider has access to financial tools.
+
+## HTTP API
+
+Use UTF-8 JSON, keep the session cookie, and set `X-Requested-With: Meridian` on every write. Deposits and transfers also require an `Idempotency-Key` of 8–128 letters, digits or `_ . : -` characters. Generate a fresh random key for each new instruction. The [interactive schema](http://127.0.0.1:8000/docs) describes the headers and errors.
+
+| Method and route | Scope and result |
+| --- | --- |
+| `GET /health`, `GET /config` | Public process liveness and non-secret UI settings |
+| `POST /auth/register`, `POST /auth/login` | Username and password. Sets a session cookie. Registration creates a customer and returns 201 |
+| `POST /auth/demo` | Development-only analyst sign-in with explicit demo opt-in |
+| `GET /auth/me`, `POST /auth/logout` | Current identity or revoke the current session with 204 |
+| `POST /accounts`, `GET /accounts` | Create with `owner` and `currency: "USD"`, returning 201 plus `Location`, or list owned accounts |
+| `GET /accounts/{id}`, `GET /accounts/{id}/balance` | Owner only |
+| `POST /deposits`, `POST /transfers` | `amount_cents` and `destination_id`, plus `source_id` for transfers. Returns the posting and replay flag |
+| `GET /transactions`, `GET /transactions/{id}` | Participant history or transaction plus both signed entries |
+| `GET /security/overview` | Analyst or admin. Alerts, last 100 events and last 50 reports |
+| `GET /security/alerts/{id}`, `PATCH /security/alerts/{id}` | Evidence and reports, or set `status` to `open`, `investigating` or `resolved` |
+| `GET /security/alerts/{id}/transactions/{payment_id}` | Analyst or admin. Ledger for a transaction in that case only |
+| `POST /security/alerts/{id}/investigate` | Analyst or admin. Save an advisory report and return 201 |
+| `POST /security/reconcile` | Admin only. Compare account balances with ledger sums and record the check |
+
+Expect 400 for bad encoding or Host, 401 for a missing or expired session or invalid login, 403 for a failed role or write-header check, 404 for an unavailable resource, 409 for state conflicts, 413 above 4,096 bytes, 422 for malformed or invalid input and 503 for service failures.
+
+## Tests and next steps
+
+**Local result on December 17, 2026** — 117 pytest cases and three Playwright browser scenarios passed. The optimized live HTTP smoke test, migration checks, TypeScript/Vite build, Ruff, Bandit, package consistency, dependency audits and tracked-file scan passed. [VERIFICATION.md](VERIFICATION.md) gives the reproduction commands, observed outcomes and exclusions.
+
+```sh
+docker compose exec web python -m pytest -q -p no:cacheprovider
+docker compose exec web python -m alembic check
+docker compose exec web python -O scripts/smoke_test.py
 ```
 
-| Method | Path | Success |
-| --- | --- | --- |
-| GET | `/health` | 200, `{"status":"ok"}` |
-| POST | `/accounts` | 201, full account plus Location header |
-| GET | `/accounts/{account_id}` | 200, full account |
-| GET | `/accounts/{account_id}/balance` | 200, ID, integer balance, currency |
+The smoke test adds a synthetic customer to the development database. Browser tests post funds and change case state. Use a disposable demo for those tests. The pytest fixtures use an isolated schema in a separate database ending in `_test`.
 
-Account IDs use `acc_` followed by a UUID4 hex string. Accounts start with
-`balance_cents: 0`; there are no balance mutation endpoints. Owner names must be
-strings containing 1–100 characters after trimming whitespace. Unicode names
-are supported except Unicode control (`Cc`), format (`Cf`, including bidi controls),
-and surrogate (`Cs`) characters, which are rejected before trimming. Length is
-measured in Unicode code points, not displayed graphemes. This is input validation,
-not identity verification. Currency must
-be exactly `USD`. Missing fields, extra fields (including a supplied balance),
-invalid types, malformed JSON, and unsupported currencies return HTTP 422.
-Unknown account IDs return HTTP 404 with `{"detail":"Account not found"}`.
-Validation responses use only `{"detail":"Invalid request body"}` without input,
-field names, or validation contexts. Invalid UTF-8 bytes or a declared non-UTF-8
-charset return 400. UTF-16/32 JSON is rejected even when its bytes happen to decode
-as UTF-8; JSON parsing uses decoded UTF-8 text without encoding autodetection.
-UTF-8 with no charset, `charset=utf-8`, or `charset=utf8` is supported.
-UTF-8 BOM-prefixed JSON is rejected with 422. JSON numeric
-tokens `NaN`, `Infinity`, and `-Infinity` are rejected with 422. Bodies over 4096
-bytes return 413, counted from received bytes even without Content-Length.
-Valid JSON plus whitespace totaling exactly 4096 bytes is permitted.
+Current tradeoffs include a shared demo identity, broad analyst visibility into security events, unpaginated account and transaction lists, a single simulated funding account, and synchronous model requests. Future work includes tighter case assignment, MFA, rate limits, isolated migration credentials, tamper-resistant audit export, pagination, reversal workflows and measured model evaluation. See the [learning guide](LEARNING_GUIDE.md) for exercises and design tradeoffs.
 
-## Tests
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -O scripts/smoke_test.py
-.\.venv\Scripts\python.exe -m ruff check app tests scripts
-.\.venv\Scripts\python.exe -m ruff format --check app tests scripts
-.\.venv\Scripts\python.exe -m bandit -r app -q
-```
-
-Tests create a fresh application and store per test. They cover all endpoints,
-zero integer balances, independent accounts, IDs, missing accounts, malformed
-requests, input constraints, Unicode names, and store isolation.
-The smoke test starts a temporary local Uvicorn server, checks real HTTP requests,
-malformed-input regressions, Host rejection, and documentation, then stops the
-server. Its explicit checks also run under Python optimization (`-O`).
-The GitHub Actions workflow runs tests, the smoke test, Ruff, and Bandit on Python
-3.12/Linux when pushed. Local execution does not establish a successful hosted CI run.
-
-`requirements-dev.txt` describes supported dependency ranges.
-`requirements-lock.txt`, when present, records the exact environment used during
-verification; install it with `python -m pip install -r requirements-lock.txt`.
-
-## Structure
-
-```text
-.github/workflows/tests.yml    GitHub Actions test and static-check workflow
-.gitignore                    Local artifact and secret-file exclusions
-app/
-  __init__.py                 Application package
-  main.py                     App factory, routes, error handler, OpenAPI responses
-  middleware.py               Body limit, UTF-8 and JSON validation
-  models.py                   Request/response models and name validation
-  store.py                    Locked in-memory account dictionary
-scripts/
-  smoke_test.py               Real-server checks (also run under python -O)
-tests/
-  test_api.py                 Endpoint and input tests
-  test_hardening.py           Input-security and store/model regressions
-  test_documentation_encoding.py  OpenAPI and request-encoding regressions
-requirements.txt
-requirements-dev.txt
-requirements-lock.txt
-pyproject.toml
-LICENSE
-README.md
-SECURITY.md
-VERIFICATION.md
-```
-
-Request flow: TrustedHostMiddleware checks the Host; BodyLimitMiddleware bounds
-and validates the body and encoding; Pydantic validates the account request;
-the endpoint calls the store; FastAPI serializes a response model. Validation
-errors use a generic response that omits submitted input. OpenAPI documents these
-JSON errors, plain-text Host rejection, account 404s, and the creation Location
-header. Each `create_app()` call creates
-its own store. A lock protects dictionary access within one process; this is not
-a transaction or distributed concurrency system. Account models are immutable.
-Money uses integer cents throughout.
-`create_app(store=...)` accepts an injected AccountStore for tests; this allows
-nonzero-balance response verification without adding deposit or transfer APIs.
-
-## Local HTTP boundaries
-
-Allowed Host names are `127.0.0.1`, `localhost`, and `testserver` (test client).
-Other hosts return 400. Automatic trailing-slash redirects are disabled:
-`/accounts/` returns 404 rather than constructing a redirect from the Host header.
-The creation Location header is relative. These controls do not authenticate callers.
-See [SECURITY.md](SECURITY.md) for proxy and resource-limit assumptions.
-
-## Limitations and next steps
-
-No persistence, authentication, ownership checks, ledger, transfers, idempotency,
-USDC integration, rate limits, or audit logging is implemented. Ruff and Bandit
-checks exist today; CodeQL/SARIF scanning and automated findings triage are planned.
-Storage is unbounded and disappears on restart; multiple workers have independent
-data. UUIDs are identifiers, not authorization credentials. Health reports process
-availability only. No performance or security guarantees are claimed.
-
-Week 2: introduce PostgreSQL, migrations, persistent account storage, database
-constraints, and integration tests, while preserving this API contract. Later
-milestones add ledger accounting, authorization, transaction integrity, and
-security automation, Go services, and USDC testnet integration. All of these are
-planned, not implemented capabilities. No remote repository is pushed automatically.
-
-## License
-
-MIT; see [LICENSE](LICENSE).
+[MIT license](LICENSE)

@@ -1,39 +1,58 @@
-# Security scope and local development boundaries
+# Security model
 
-This Week 1 prototype is for synthetic accounts on a local machine. It has no
-authentication or authorization, no financial operations, and no durable store.
-Input hardening does not make it a secure financial platform.
+Meridian is a local educational simulation. Keep it on a trusted machine with synthetic accounts and passphrases. Anyone who can reach an enabled demo can sign into the shared analyst workspace. Do not expose it through a tunnel, public reverse proxy or shared network. The demo operator can read platform-wide security activity.
 
-- Bind Uvicorn to loopback, use a single worker, and disable proxy headers for
-  direct local use as shown in the README.
-- Host checking accepts only loopback names and `testserver`. Trailing-slash
-  redirects are disabled and account Location headers are relative. Host validation
-  is not an access-control mechanism and does not prevent all browser-origin attacks.
-- A future proxy deployment must configure exact public allowed hosts, remove
-  `testserver`, reject unknown hosts at the edge, and trust forwarded headers only
-  from explicitly configured proxy IPs. Do not trust arbitrary forwarded hosts.
-  TLS, authentication, authorization, and a deployment review remain future work.
-- Bodies are bounded to 4096 bytes before JSON validation, counting received bytes
-  rather than trusting Content-Length. UTF-8 is required; declared charsets must
-  be `utf-8` or `utf8` when supplied. JSON is parsed from decoded UTF-8 text, so
-  Python's byte-based UTF-16/32 autodetection cannot bypass this policy. Invalid
-  UTF-8 or unsupported charset declarations return 400; UTF-16/32 bytes that are
-  also valid UTF-8 but invalid JSON text return 422. UTF-8 BOM-prefixed JSON is
-  rejected with 422. This application-level
-  limit does not bound HTTP headers, the server's individual incoming buffers,
-  slow uploads, concurrent requests, or the total in-memory account count. Proxy
-  timeouts, rate limits, and request limits would be required for exposure.
-- Owner names reject Unicode categories Cc, Cf, and Cs before whitespace trimming.
-  The conservative Cf rule also excludes some legitimate names containing joiners.
-  Names are not verified identities; Unicode confusables and normalization are
-  not addressed. Request validation responses omit all submitted values and keys.
-- The frozen account model prevents ordinary field assignment; it is not a
-  security boundary against code executing inside the Python process.
-- Do not submit actual customer data, real account details, credentials, or keys.
-  `.gitignore` excludes common local secrets and artifacts but cannot detect all
-  secrets or protect already tracked files. Review the publication set before
-  every push. GitHub publication remains a separate approval step.
+## Who can do what
 
-GitHub Actions provides tests and basic static checks only. There is no implemented
-CodeQL/SARIF triage, financial security certification, or dependency vulnerability
-audit. Report only reproduced behavior; planned features are described in README.
+| Capability | Customer | Analyst | Administrator |
+| --- | --- | --- | --- |
+| Create accounts and see personal balances | Own only | Own only | Own only |
+| Simulate a deposit or spend funds | Own destination for deposits, own source for transfers | Same | Same |
+| Inspect transaction history and ledger | Participant only | Participant or case-linked ledger | Same as analyst |
+| Review security events, update alerts, request and read reports | No | Yes | Yes |
+| Run ledger reconciliation | No | No | Yes |
+
+A valid destination may belong to another user. That gives the recipient access to the shared posting. The recipient gains no balance access to the sender's account. The case-specific ledger endpoint checks membership in the selected alert's evidence. An analyst cannot use it to open an unrelated transaction. There is no customer promotion endpoint. Registration always creates a customer. The seed creates a development analyst. Administrator access requires a trusted database operator and is covered in an isolated role test.
+
+## Trust boundaries
+
+### Browser to API
+
+- [Authentication](app/auth.py) normalizes usernames and hashes 12–128 character passwords with Argon2id. Failed credential checks return the same error for unknown users and wrong passwords. Registration conflicts still reveal that a name is unavailable.
+- A fresh random 32-byte token is issued on sign-in. Only its SHA-256 digest is stored. The `meridian_session` cookie is HttpOnly, SameSite Strict and Secure except in explicit development mode. Expiration is enforced in the database lookup, with a 60-minute default. Logout revokes the session. Credentials never go in the URL or browser local storage.
+- All POST and PATCH handlers require `X-Requested-With: Meridian`. Ordinary cross-origin forms cannot supply it. The server has no CORS opt-in. This is a browser request guard. Authorization still comes from the session, role and resource relationship. A compromised same-origin script can make requests.
+- [BodyLimitMiddleware](app/middleware.py) counts actual streamed bytes before parsing, up to 4,096. It enforces UTF-8, checks declared charsets and rejects malformed JSON, nonstandard numeric constants and deeply nested invalid documents. Invalid bytes return 400, oversize bodies 413 and invalid JSON or schema values 422. Validation omits submitted keys, values and raw exception contexts.
+- [Account validation](app/models.py) rejects Unicode Cc, Cf and Cs categories before trimming. Labels must contain 1–100 characters after trimming. Some valid joiner-based names are excluded. Lookalike characters and normalization remain concerns. Labels never establish identity.
+- Hosts are restricted to `127.0.0.1`, `localhost` and the test client name `testserver`. Automatic slash and www redirects are disabled. Account creation returns a relative Location. API responses use no-store, nosniff, a frame denial and a no-referrer policy. The dashboard index has a self-only default content policy with inline styles permitted. The separate interactive API docs use FastAPI's default external assets.
+- The provided startup command disables proxy parsing and access logging. A future deployment needs exact public hosts, removal of the test host, trusted proxy IPs, TLS, edge request and connection limits, and a separate deployment review. A Host check cannot protect a reachable demo.
+
+### API to PostgreSQL
+
+[Posting](app/payments.py) checks ownership after locking accounts. UUID4 identifiers are opaque references. The key digest is unique per actor and stored only on committed postings. Positive bounded integer amounts, distinct sides and the funding-account exception are checked in the schema. The debit, credit, posting, event, rule matches and signed ledger entries commit together. [Deferred triggers](migrations/versions/0002_posting_guards.py) check exact counterparties and amounts, enforce balance agreement and reject updates and deletes to posted entries and transactions.
+
+The audit stores event kind, outcome, time, request correlation ID and applicable actor, resource, posting and amount fields. Failed logins group by a digest of the normalized username. This is pseudonymous and potentially guessable. Passwords, raw idempotency keys, token values, owner labels and provider secrets do not belong in audit fields. Rejected operations roll back before a new audit write. Requests blocked by parsing middleware may never reach a handler. A database failure can prevent both the original write and its audit. A routine anonymous session probe is excluded.
+
+Rules operate on individual actors or failed-login subjects. A PostgreSQL advisory lock orders matching evaluations for a subject. See [rule thresholds and severity](README.md#threat-model-and-investigation-boundary). The thresholds prioritize review and can produce false positives or miss patterns. There is no automatic account freeze or fraud disposition.
+
+The Compose database is internal. The web process uses a non-superuser database owner, which also runs migrations. An owner can alter schema protections. These controls do not provide a tamper-proof journal against a privileged operator. Separate migration and runtime privileges, backups with restore tests, audit export, retention policies and operational monitoring remain deployment work.
+
+### Analyst to optional model
+
+[The investigation boundary](app/investigation.py) selects only server-defined rule and event types, outcomes, posting categories, scores, timestamps, integer amounts, USD and matching opaque evidence IDs. Account labels, usernames, free-form descriptions, credentials, account IDs and raw logs are excluded. The context has a 4,096-byte ceiling. Dates, amounts and record IDs can still be sensitive.
+
+The default `demo` mode generates a labeled local report. The optional `compatible` adapter accepts an operator-configured HTTPS endpoint, uses a bearer credential from the backend environment, ignores inherited HTTP proxies and does not follow redirects. It requests JSON with at most 1,000 completion tokens. Connect timeout is 4 seconds, other HTTP timeouts are 12 seconds per operation. Network errors, timeouts and selected transient statuses permit one retry. These are operation timeouts, not a hard wall-clock budget. The client caps response data at 32 KiB and report text at 12,000 characters.
+
+Instructions and serialized evidence are separate messages. The model receives no tools. Pydantic rejects unknown fields, malformed types, empty findings and invalid citations. Every citation must match a supplied event or transaction. Prose rejects record-ID prefixes, HTTP links, angle brackets and selected controls. React renders report text without inserting HTML. The session and role are checked again after the provider returns. Invalid output or a provider outage returns a generic 503 and saves no report. Model text can still misinterpret genuine evidence or suggest unsafe actions. Review the original records and never follow generated instructions automatically.
+
+## Local secrets and publication
+
+- Keep `.env`, database storage, virtual environments, browser profiles, logs, private files and scanner output out of Git. [The setup utility](scripts/configure_demo.py) creates random database credentials without printing or replacing them. Environment values remain visible to sufficiently privileged local and Docker users. Avoid sharing rendered Compose configuration.
+- `APP_ENV=development` and `DEMO_MODE=true` are both required for seed and demo access. Switching off the gate blocks existing demo sessions. Use a separate database before handling other data. Turning off the gate does not erase synthetic rows.
+- Do not enable a live provider for an accessible demo. Any authorized analyst could initiate billable requests. Approve provider retention terms and outbound data first. Never place a key in a `VITE_` variable.
+- [The workflow](.github/workflows/tests.yml) checks committed files for secret patterns and scans both dependency sets. A clean result cannot prove absence of secrets or vulnerabilities. Inspect the staged diff and history before publication. Revoke exposed credentials immediately if discovered.
+
+## Remaining gaps and reporting
+
+There is no MFA, account recovery, general rate limiting, independent security certification, tenant isolation, production secrets service or external incident response integration. Session rows need a retention job. The application permits repeated manual reviews and does not attempt semantic verification of every generated sentence. Deploying it for customer data or financial operations would require a broader security and regulatory review.
+
+Report reproducible concerns privately to the repository owner using a private reporting channel if available. Include the affected revision, redacted synthetic steps, expected behavior and observed impact. Never post real customer data, session cookies, keys or raw private logs in a public issue.
