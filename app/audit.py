@@ -2,10 +2,11 @@
 
 from hashlib import sha256
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import Event, uid
-from app.detection import detect
+from app.detection import WATCHED, detect
 
 
 def digest(value: str) -> str:
@@ -23,13 +24,17 @@ def record(
     subject: str | None = None,
     at=None,
 ) -> Event:
+    subject = subject or actor or "anonymous"
+    if kind in WATCHED:
+        # Assign the timestamp only after earlier observations by this subject commit.
+        db.execute(select(func.pg_advisory_xact_lock(func.hashtext(subject))))
     event = Event(
         id=uid("evt"),
         created_at=at,
         kind=kind,
         actor_id=actor,
         outcome=outcome,
-        subject=subject or actor or "anonymous",
+        subject=subject,
         resource_id=resource,
         correlation_id=db.info.setdefault("request_id", uid("req")),
         transaction_id=payment.id if payment else None,

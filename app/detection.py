@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import Alert, Event, Wallet, uid
@@ -42,8 +42,6 @@ def detect(db: Session, event: Event):
         return
     cfg = db.info["settings"]
     start = event.created_at - timedelta(seconds=cfg.window_seconds)
-    # Serialize window evaluations even for a failed login without a user row.
-    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(event.subject))))
     rules = []
     evidence = [event.id]
 

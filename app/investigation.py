@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from datetime import UTC
 from typing import Annotated
 
 import httpx
@@ -57,7 +58,7 @@ def minimize(alert, events, payments):
                 id=event.id,
                 kind=event.kind,
                 outcome=event.outcome,
-                time=event.created_at.isoformat(),
+                time=event.created_at.astimezone(UTC).isoformat(),
                 amount_cents=event.amount_cents,
             )
         )
@@ -67,7 +68,7 @@ def minimize(alert, events, payments):
             id=p.id,
             kind=p.kind,
             amount_cents=p.amount_cents,
-            time=p.created_at.isoformat(),
+            time=p.created_at.astimezone(UTC).isoformat(),
         )
         for p in payments
         if p.id in linked
@@ -119,7 +120,7 @@ def validate(raw: str, context: dict) -> Report:
 
 GUIDANCE = {
     "large_amount": (
-        "A posting crossed the configured size threshold",
+        "An unusually large posting warrants a check of the intended amount and recipient",
         "Confirm the amount and intended recipient against the request record",
     ),
     "rapid_transfers": (
@@ -144,7 +145,7 @@ GUIDANCE = {
     ),
     "key_conflict": (
         "A payment key was reused for different instructions",
-        "Compare the original posting with the rejected request in the audit trail",
+        "Verify the original posting and ask the sender to confirm the intended instructions",
     ),
 }
 
@@ -155,13 +156,18 @@ def demonstration(context):
     trigger = events[0]
     value = trigger["amount_cents"]
     amount = "" if value is None else f" for {value // 100:,}.{value % 100:02d} USD"
+    activity = trigger["kind"].replace("_", " ").capitalize()
+    outcome = trigger["outcome"]
+    summary = f"{activity}{amount} triggered a review."
+    if len(events) > 1:
+        summary += f" The rule matched a sequence of {len(events)} audit events."
     return json.dumps(
         {
-            "summary": f"{risks[0][0]}. This review covers {len(events)} audit event(s) and {len(context['transactions'])} associated posting(s).",
+            "summary": summary,
             "concern": ". ".join(r[0] for r in risks) + ".",
             "findings": [
                 {
-                    "observation": f"The recorded {trigger['kind'].replace('_', ' ')}{amount} had outcome {trigger['outcome']}.",
+                    "observation": f"{activity}{amount} was recorded at {trigger['time'][:19].replace('T', ' ')} UTC with outcome “{outcome}”.",
                     "references": [e["id"] for e in events]
                     + [p["id"] for p in context["transactions"]][:1],
                 }

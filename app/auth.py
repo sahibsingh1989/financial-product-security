@@ -7,7 +7,7 @@ from typing import Annotated
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -63,6 +63,9 @@ def identity(user: User):
 
 def current(request: Request, db: DB) -> User:
     key = request.cookies.get(COOKIE, "")
+    if not key and request.url.path == "/auth/me":
+        # Opening the sign-in page is a routine session probe.
+        raise HTTPException(401, "Authentication required")
     login = db.get(Login, digest(key)) if key else None
     user = db.get(User, login.user_id) if login and login.expires_at > now() else None
     if not user or (user.demo and not db.info["settings"].demo):

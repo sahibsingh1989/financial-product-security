@@ -271,6 +271,7 @@ def test_demo_reseed_and_production_gate(sessions, monkeypatch):
         )
     with TestClient(create_app(sessions=sessions, settings=config), headers=WRITE) as c:
         assert c.post("/auth/demo").json()["role"] == "analyst"
+        assert [row["account_id"] for row in c.get("/accounts").json()] == ACCOUNTS
         assert c.get("/accounts/" + ACCOUNTS[0]).status_code == 200
         assert len(console(c)["alerts"]) >= 4
         monkeypatch.setenv("APP_ENV", "production")
@@ -286,3 +287,21 @@ def test_demo_reseed_and_production_gate(sessions, monkeypatch):
             assert prod.post("/auth/demo").status_code == 404
         with sessions() as db, pytest.raises(RuntimeError):
             seed(db, locked)
+
+
+def test_session_revoked_while_provider_runs(reviewer, sessions, monkeypatch):
+    from app.db import Login
+
+    pay(reviewer, wallet(reviewer), 600000)
+    route = "/security/alerts/" + console(reviewer)["alerts"][0]["id"]
+    original = ai.investigate
+
+    def revoke(mode, context):
+        with sessions.begin() as db:
+            db.delete(db.scalar(select(Login)))
+        return original(mode, context)
+
+    monkeypatch.setattr(ai, "investigate", revoke)
+    assert reviewer.post(route + "/investigate").status_code == 401
+    with sessions() as db:
+        assert db.scalar(select(Investigation)) is None

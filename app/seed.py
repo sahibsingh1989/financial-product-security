@@ -38,13 +38,15 @@ def seed(db: Session, cfg: Settings, anchor=None):
         )
     )
     db.flush()
-    for name, account in zip(NAMES, ACCOUNTS, strict=True):
+    for index, (name, account) in enumerate(zip(NAMES, ACCOUNTS, strict=True)):
+        created = base - timedelta(days=30) + timedelta(seconds=index)
+        db.info["request_id"] = uid("req")
         db.add(
             Wallet(
                 id=account,
                 owner=name,
                 user_id=DEMO_ID,
-                created_at=base - timedelta(days=30),
+                created_at=created,
             )
         )
         record(
@@ -52,7 +54,7 @@ def seed(db: Session, cfg: Settings, anchor=None):
             "account_created",
             DEMO_ID,
             resource=account,
-            at=base - timedelta(days=30),
+            at=created,
         )
     operating, reserve, vendors = ACCOUNTS
 

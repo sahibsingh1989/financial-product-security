@@ -3,13 +3,13 @@
 from datetime import UTC
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 
 from app import investigation
 from app.audit import record, reject
-from app.auth import DB, Reviewer
+from app.auth import DB, Reviewer, analyst, current
 from app.db import Alert, Entry, Event, Investigation, Payment, Wallet
 from app.payments import details, present
 
@@ -138,7 +138,7 @@ def update(alert_id: str, body: Review, user: Reviewer, db: DB):
 
 
 @router.post("/alerts/{alert_id}/investigate", status_code=201)
-def investigate(alert_id: str, user: Reviewer, db: DB):
+def investigate(alert_id: str, user: Reviewer, db: DB, request: Request):
     actor = user.id
     mode = db.info["settings"].provider
     alert = fetch(db, alert_id)
@@ -157,8 +157,8 @@ def investigate(alert_id: str, user: Reviewer, db: DB):
             resource=alert_id,
         )
     db.expire_all()
-    if user.role not in {"admin", "analyst"}:
-        reject(db, 403, "Access denied", "privilege_denied", actor)
+    # A session can expire, be revoked or lose privileges during a provider call.
+    analyst(current(request, db), db)
     row = Investigation(
         alert_id=alert_id,
         analyst_id=actor,

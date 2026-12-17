@@ -10,6 +10,7 @@ def upgrade():
     op.execute("""
         INSERT INTO accounts (id, user_id, owner, currency, balance_cents, created_at)
         VALUES ('system_funding', NULL, 'Simulation funding', 'USD', 0, CURRENT_TIMESTAMP)
+        ON CONFLICT (id) DO NOTHING
     """)
     op.execute("""
         CREATE FUNCTION immutable_posting() RETURNS trigger LANGUAGE plpgsql AS $$

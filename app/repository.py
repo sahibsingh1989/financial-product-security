@@ -47,6 +47,8 @@ def owned(db: Session, actor: str):
     return [
         as_account(row)
         for row in db.scalars(
-            select(Wallet).where(Wallet.user_id == actor).order_by(Wallet.created_at)
+            select(Wallet)
+            .where(Wallet.user_id == actor)
+            .order_by(Wallet.created_at, Wallet.id)
         )
     ]
