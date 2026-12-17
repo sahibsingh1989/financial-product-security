@@ -61,6 +61,12 @@ def identity(user: User):
     return {"id": user.id, "username": user.username, "role": user.role}
 
 
+def require_write_header(request: Request, db: Session, actor: str | None = None):
+    # A cross-origin form cannot set this header. No cross-origin requests are allowed.
+    if request.headers.get("X-Requested-With") != "Meridian":
+        reject(db, 403, "Request denied", "request_denied", actor)
+
+
 def current(request: Request, db: DB) -> User:
     key = request.cookies.get(COOKIE, "")
     if not key and request.url.path == "/auth/me":
@@ -70,12 +76,8 @@ def current(request: Request, db: DB) -> User:
     user = db.get(User, login.user_id) if login and login.expires_at > now() else None
     if not user or (user.demo and not db.info["settings"].demo):
         reject(db, 401, "Authentication required", "session_denied", None)
-    # A cross-origin form cannot set this header. No cross-origin requests are allowed.
-    if (
-        request.method not in ("GET", "HEAD")
-        and request.headers.get("X-Requested-With") != "Meridian"
-    ):
-        reject(db, 403, "Request denied", "request_denied", user.id)
+    if request.method not in ("GET", "HEAD"):
+        require_write_header(request, db, user.id)
     request.state.actor = user.id
     return user
 
@@ -120,6 +122,7 @@ def issue(user: User, db: Session, response: Response, request: Request):
 
 @router.post("/register", status_code=201)
 def register(body: Credentials, db: DB, response: Response, request: Request):
+    require_write_header(request, db)
     user = User(
         username=body.username,
         password_hash=hasher.hash(body.password.get_secret_value()),
@@ -135,6 +138,7 @@ def register(body: Credentials, db: DB, response: Response, request: Request):
 
 @router.post("/login")
 def login(body: Credentials, db: DB, response: Response, request: Request):
+    require_write_header(request, db)
     user = db.scalar(select(User).where(User.username == body.username))
     try:
         hasher.verify(
@@ -177,11 +181,9 @@ def logout(user: Actor, db: DB, request: Request, response: Response):
 def demo_login(db: DB, request: Request, response: Response):
     from app.seed import DEMO_ID
 
-    if (
-        not db.info["settings"].demo
-        or request.headers.get("X-Requested-With") != "Meridian"
-    ):
+    if not db.info["settings"].demo:
         reject(db, 404, "Not found", "demo_denied", None)
+    require_write_header(request, db)
     user = db.get(User, DEMO_ID)
     if not user or not user.demo or user.role != "analyst":
         reject(db, 404, "Development account unavailable", "demo_denied", None)

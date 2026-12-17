@@ -91,3 +91,34 @@ def test_utf8_bom_json_is_rejected(client):
     )
     assert response.status_code == 422
     assert response.json() == {"detail": "Invalid request body"}
+
+
+def test_browser_write_contract_and_session_fixation_protection(client):
+    from conftest import TEST_PASSPHRASE
+    from fastapi.testclient import TestClient
+
+    schema = client.get("/openapi.json").json()
+    paths = schema["paths"]
+    assert paths["/accounts"]["get"]["security"] == [{"Session": []}]
+    assert "security" not in paths["/auth/login"]["post"]
+    for methods in paths.values():
+        for method, operation in methods.items():
+            headers = {
+                p["name"]
+                for p in operation.get("parameters", [])
+                if p["in"] == "header"
+            }
+            assert ("X-Requested-With" in headers) == (method in {"post", "patch"})
+    assert {"401", "403", "404", "409", "503"} <= set(
+        paths["/transfers"]["post"]["responses"]
+    )
+    assert "Idempotency-Key" in {
+        p["name"] for p in paths["/transfers"]["post"]["parameters"]
+    }
+    with TestClient(client.app) as browser:
+        for path, name in [("/auth/login", "tester"), ("/auth/register", "new-user")]:
+            response = browser.post(
+                path, json={"username": name, "password": TEST_PASSPHRASE}
+            )
+            assert response.status_code == 403
+            assert "set-cookie" not in response.headers

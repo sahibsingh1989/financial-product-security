@@ -18,8 +18,69 @@ from app.middleware import BodyLimitMiddleware
 from app.models import Account, AccountBalance, AccountCreate, ErrorResponse
 
 
+class LedgerAPI(FastAPI):
+    """Describe the cookie and browser-header checks performed by dependencies."""
+
+    def openapi(self):
+        if self.openapi_schema:
+            return self.openapi_schema
+        schema = super().openapi()
+        schema["components"]["securitySchemes"] = {
+            "Session": {"type": "apiKey", "in": "cookie", "name": auth.COOKIE}
+        }
+        public = {"/auth/register", "/auth/login", "/auth/demo", "/health", "/config"}
+        for path, methods in schema["paths"].items():
+            for method, operation in methods.items():
+                responses = operation["responses"]
+                errors = {}
+                if path not in public:
+                    operation["security"] = [{"Session": []}]
+                    errors["401"] = "Missing or expired session."
+                if method in {"post", "patch"}:
+                    operation.setdefault("parameters", []).append(
+                        {
+                            "name": "X-Requested-With",
+                            "in": "header",
+                            "required": True,
+                            "schema": {
+                                "type": "string",
+                                "enum": ["Meridian"],
+                                "default": "Meridian",
+                            },
+                        }
+                    )
+                    errors["403"] = "Missing or incorrect browser write header."
+                if path.startswith("/security/"):
+                    errors["403"] = (
+                        "Insufficient privileges or missing browser write header."
+                    )
+                if "{" in path or path in {"/deposits", "/transfers", "/auth/demo"}:
+                    errors["404"] = "Resource unavailable."
+                if path == "/auth/login":
+                    errors["401"] = "Invalid credentials."
+                if path in {"/deposits", "/transfers", "/auth/register"}:
+                    errors["409"] = "Request conflicts with existing state."
+                if path not in {"/health", "/config"}:
+                    errors["503"] = "Database or investigation provider unavailable."
+                for code, description in errors.items():
+                    responses.setdefault(
+                        code,
+                        {
+                            "description": description,
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "$ref": "#/components/schemas/ErrorResponse"
+                                    }
+                                }
+                            },
+                        },
+                    )
+        return schema
+
+
 def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
-    application = FastAPI(
+    application = LedgerAPI(
         title="Financial Product Security API",
         version="0.2.0",
         description="Simulated USD ledger. Sign in for a session cookie. Send X-Requested-With: Meridian on writes.",

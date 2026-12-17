@@ -98,8 +98,8 @@ def test_trim_owner_and_allow_unicode(client):
 
 def test_separate_users_do_not_share_accounts(client):
     account_id = create_account(client).json()["account_id"]
-    from conftest import signup
+    from conftest import WRITE, signup
 
-    with TestClient(client.app) as separate_client:
+    with TestClient(client.app, headers=WRITE) as separate_client:
         signup(separate_client, "separate")
         assert separate_client.get(f"/accounts/{account_id}").status_code == 404

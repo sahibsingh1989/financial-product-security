@@ -305,3 +305,75 @@ def test_session_revoked_while_provider_runs(reviewer, sessions, monkeypatch):
     assert reviewer.post(route + "/investigate").status_code == 401
     with sessions() as db:
         assert db.scalar(select(Investigation)) is None
+
+
+def test_analyst_can_only_review_a_customers_linked_posting(
+    reviewer, application, monkeypatch
+):
+    with TestClient(application, headers=WRITE) as customer:
+        signup(customer, "customer")
+        source, target = wallet(customer), wallet(customer)
+        unrelated = pay(customer, source, 2000000).json()
+        transfer = pay(customer, target, 750000, source).json()
+        route = "/security/alerts/" + console(reviewer)["alerts"][0]["id"]
+        assert reviewer.get("/accounts/" + source).status_code == 404
+        assert reviewer.get("/transactions/" + transfer["id"]).status_code == 404
+        assert pay(reviewer, target, 10, source).status_code == 404
+        assert (
+            reviewer.get(route + "/transactions/" + unrelated["id"]).status_code == 404
+        )
+        linked = reviewer.get(route + "/transactions/" + transfer["id"]).json()
+        assert [e["change_cents"] for e in linked["entries"]] == [-750000, 750000]
+
+        application.state.settings = replace(
+            application.state.settings, provider="compatible"
+        )
+        monkeypatch.setenv("AI_MODEL", "mock-integration")
+        monkeypatch.setenv("AI_URL", "https://llm.example/chat/completions")
+        monkeypatch.setenv("AI_API_KEY", TEST_PASSPHRASE)
+        before = customer.get("/accounts").json()
+
+        def respond(request):
+            context = json.loads(json.loads(request.content)["messages"][1]["content"])
+            assert [p["id"] for p in context["transactions"]] == [transfer["id"]]
+            assert source not in request.content.decode()
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": ai.demonstration(context)}}]},
+            )
+
+        original = ai.compatible
+        monkeypatch.setattr(
+            ai,
+            "compatible",
+            lambda ctx, model: original(
+                ctx, model, transport=httpx.MockTransport(respond)
+            ),
+        )
+        saved = reviewer.post(route + "/investigate")
+        assert saved.status_code == 201
+        assert (
+            saved.json()["provider"] == "compatible"
+            and saved.json()["model"] == "mock-integration"
+        )
+        assert reviewer.get(route).json()["reports"] == [saved.json()]
+        assert customer.get(route).status_code == 403
+        assert customer.get("/accounts").json() == before
+
+
+def test_provider_retry_budget_and_payload_limits(context, monkeypatch):
+    monkeypatch.setenv("AI_URL", "https://llm.example/chat/completions")
+    monkeypatch.setenv("AI_API_KEY", TEST_PASSPHRASE)
+    attempts = []
+
+    def respond(request):
+        attempts.append(request.url)
+        if len(attempts) == 1:
+            return httpx.Response(429)
+        return httpx.Response(200, content=b" " * 32769)
+
+    with pytest.raises(ai.ProviderError, match="Response too large"):
+        ai.compatible(context, "model", transport=httpx.MockTransport(respond))
+    assert len(attempts) == 2
+    with pytest.raises(ai.ProviderError, match="Overlong report"):
+        ai.validate(" " * 12001, context)
