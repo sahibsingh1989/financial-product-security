@@ -2,27 +2,30 @@
 
 **December 17, 2026 · Meridian v0.2.0 · Windows x64**
 
-The baseline was commit `8e9b78a`. The earlier account API tests were retained or adapted for authenticated ownership and PostgreSQL. The results below describe the local implementation through `75ec2bb`. CI is configured separately. No public deployment or paid model request was made.
+The baseline was commit `8e9b78a`. The earlier account API tests were retained or adapted for authenticated ownership and PostgreSQL. The [original GitHub Actions run](https://github.com/sahibsingh1989/financial-product-security/actions/runs/50023841003) passed for `755aa2c`. The hosted demo changes below were checked locally. The earlier CI result covers only the earlier revision. No public deployment or paid model request was made.
 
 ## What actually ran
 
 | Check | Observed result |
 | --- | --- |
-| Python 3.12, PostgreSQL 17 and pytest | **117 passed** in a freshly migrated test schema under a non-superuser database owner. One Starlette TestClient warning about the current httpx transport |
+| Python 3.12, PostgreSQL 17 and pytest | **125 passed** in a freshly migrated test schema under a non-superuser database owner. One Starlette TestClient warning about the current httpx transport |
 | Backend live smoke | **Passed** with Python optimization enabled, a real Uvicorn loopback listener, cookie handling and PostgreSQL |
 | Alembic | **Passed** upgrade from empty to `0002`, check for schema drift, seed twice, downgrade to `0001` with postings present, re-upgrade and second drift check. No additional upgrade operations detected |
 | Native startup | **Passed** with `python -m scripts.start` and a separate local application database. Confirmed the Meridian HTML, demo configuration, analyst login, three accounts, 37 postings, five alerts and logout |
 | Frontend | **Passed** clean npm install from lockfile, TypeScript strict check and Vite production build using Node 24 |
-| Playwright | **3 passed** in isolated headless Chrome using the production build, Uvicorn and PostgreSQL. Desktop review, interrupted transfer retry and a 390 × 844 customer session |
+| Playwright | **5 passed** with the built client, Uvicorn and PostgreSQL. Three local scenarios covered desktop review, interrupted transfer retry and a 390 × 844 customer session. Two [hosted scenarios](frontend/e2e/hosted.spec.ts) covered separate browser sessions, a guided investigation, evidence links, reset, logout and a 375 × 812 phone viewport |
+| [Hosted profile](tests/test_hosted.py) | **Passed** native startup with a fresh PostgreSQL cluster, loopback HTTPS, a secure cookie, isolation under concurrent starts, expiry, fail-closed configuration, rate and capacity limits, and rollback on fixture failure. The browser allowed a test certificate only on loopback |
 | Code checks | **Passed** Ruff lint and format for app, tests, scripts and migrations. Bandit reported no findings in `app`. `pip check` found no broken requirements |
 | Dependencies | **Passed** pip-audit on the exact Python application/test lockfile and npm audit on the frontend lockfile. Neither reported known vulnerabilities at scan time. Linux x86-64 wheels also resolved for the Python lock |
 | Secrets | **Passed** detect-secrets scan of Git-tracked working files with online verification disabled. Fictional test logins now use generated passphrases. The scanner's own pinned package name has one documented line-level exception |
-| Infrastructure | **Passed** standalone Compose `config --quiet` and actionlint. No Docker engine was installed. Images, PostgreSQL container initialization, service health ordering and the hosted Actions run remain unverified |
+| Infrastructure | **Passed** Compose `config --quiet`, actionlint and validation against [Render’s JSON schema](https://render.com/schema/render.yaml.json). The new Linux image and actual Render proxy, memory ceiling, wake time and hosting behavior require a separate deployment check |
 | AI integration | **Passed** deterministic provider and mocked HTTPS transport, including parsing, evidence validation, post-call authorization and failure cases. Live model availability, accuracy, latency and cost remain unverified |
 
 The browser tests use synthetic examples and do not certify accessibility, security, production performance or provider quality. The deprecation warning concerns the Starlette test adapter. A future dependency update should verify the replacement transport and keep the model HTTP client covered.
 
 ## Reproduce
+
+See the [hosting checklist](docs/HOSTING.md) for the disposable image and remote HTTPS checks. The remaining commands target the local development environment.
 
 From the [native setup](README.md#native-development), keep the virtual environment active. Set `DATABASE_URL` to a disposable development database and `TEST_DATABASE_URL` to a separate PostgreSQL database whose name ends in `_test`. Do not use a production database. Use `APP_ENV=development`, `DEMO_MODE=true` and `AI_PROVIDER=demo`.
 
@@ -92,4 +95,4 @@ Each row names a real test. To rerun one, use `python -m pytest -q tests/test_po
 
 ## Evidence and limits
 
-The [browser test](frontend/e2e/demo.spec.ts) captured [Overview](docs/overview.png), [Operations](docs/operations.png) and [Investigation](docs/investigation.png) after loading real responses. The walkthrough used a $12.50 ordinary transfer followed by a flagged $7,500 transfer, a manual status change and a persisted, explicitly labeled demo investigation. This is a functional check with synthetic data. No inference about real-world fraud detection effectiveness follows from it.
+The [hosted browser test](frontend/e2e/hosted.spec.ts) captured the [public entry screen](docs/hosted-entry.png) over local HTTPS. The [local browser test](frontend/e2e/demo.spec.ts) captured [Overview](docs/overview.png), [Operations](docs/operations.png) and [Investigation](docs/investigation.png) after loading real responses. The walkthrough used a $12.50 ordinary transfer followed by a flagged $7,500 transfer, a manual status change and a persisted, explicitly labeled demo investigation. This is a functional check with synthetic data. No inference about real-world fraud detection effectiveness follows from it.

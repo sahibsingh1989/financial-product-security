@@ -4,11 +4,17 @@
 
 Meridian follows a simulated USD payment from a customer's request to its two ledger entries, then into an analyst's investigation. The same PostgreSQL transaction records the payment, its balance changes and the evidence behind any alert. A human can request a structured review and decide what to do next.
 
-[Run locally](#run-locally) · [Two-minute demo](#two-minute-demo) · [Security model](SECURITY.md) · [Verification](VERIFICATION.md) · [Learning guide](LEARNING_GUIDE.md)
+[Run locally](#run-locally) · [Host a demo](docs/HOSTING.md) · [Two-minute demo](#two-minute-demo) · [Security model](SECURITY.md) · [Verification](VERIFICATION.md) · [Learning guide](LEARNING_GUIDE.md)
 
 ![Financial overview with simulated account balances, transaction volume and posted activity](docs/overview.png)
 
-This is a local portfolio project. Use synthetic data only. It has no banking connections, real money movement or validated fraud model. The default investigation provider is deterministic and makes no external model calls.
+Use synthetic data only. It has no banking connections, real money movement or validated fraud model. The default investigation provider is deterministic and makes no external model calls.
+
+## Public demo
+
+The [hosted walkthrough](docs/HOSTING.md) opens a fresh analyst workspace without a password. Simulate a $7,500 transfer, open its alert and compare the investigation with the ledger. Each browser session can reset its own data. Sessions expire after 20 minutes by default.
+
+Only the [dedicated image](Dockerfile.demo) is designed for this disposable walkthrough. Keep the development server and the shared Compose demo on loopback.
 
 ## Run locally
 
@@ -31,7 +37,7 @@ docker compose down
 
 The database lives in a named volume. Repeating the seed preserves existing activity. Keep `.env` with the volume. Changing an initialization password in the file does not change an existing database role. For a second, clean rehearsal, start with a separate Compose project name using `docker compose -p meridian-review up --build --wait` after stopping the first stack. Use the same `-p` option for subsequent commands.
 
-**Verification scope** — The native PostgreSQL application and browser workflows ran on Windows. Compose configuration and workflow lint passed locally. Container execution and hosted GitHub Actions remain unverified. See [the verification record](VERIFICATION.md).
+The [original Compose workflow passed on GitHub](https://github.com/sahibsingh1989/financial-product-security/actions/runs/50023841003). Check the [workflow for your exact revision](https://github.com/sahibsingh1989/financial-product-security/actions/workflows/tests.yml) before publishing. See the [verification record](VERIFICATION.md).
 
 ### Native development
 
@@ -102,6 +108,7 @@ One FastAPI process serves the Vite build and synchronous API. SQLAlchemy manage
 | [frontend/src/](frontend/src/) | Session and dashboard shell, finance views, volume chart, security workspace, API client and styles |
 | [tests/](tests/), [frontend/e2e/](frontend/e2e/), [scripts/](scripts/) | PostgreSQL fixtures, API and browser tests, setup, smoke and scan utilities |
 | [Dockerfile](Dockerfile), [compose.yaml](compose.yaml), [workflow](.github/workflows/tests.yml) | Multi-stage build, local services and CI |
+| [app/hosted.py](app/hosted.py), [launcher](scripts/public_demo.py), [Dockerfile.demo](Dockerfile.demo), [render.yaml](render.yaml) | Temporary PostgreSQL cluster, per-session schemas, request limits and hosting configuration |
 | [app/store.py](app/store.py) | Original process-local example retained for comparison. Runtime storage uses PostgreSQL. |
 
 ### Data model and transaction integrity
@@ -133,11 +140,13 @@ The service uses Argon2id password hashes, expiring opaque sessions stored as di
 
 Repeated matches with the same subject and rule list are suppressed within the window. Replay and conflict suppression also uses the payment ID. Large postings remain individually reviewable. The audit retains repeated events. Configure thresholds with [the environment example](.env.example).
 
-**Provider choice** defaults to `AI_PROVIDER=demo`. The application renders a labeled deterministic report from evidence. An operator can explicitly configure `AI_PROVIDER=compatible`, a complete HTTPS chat-completions endpoint in `AI_URL`, `AI_MODEL` and a server-only `AI_API_KEY`. This mode can transmit data and incur charges. The demo requires none of those credentials. Use an approved provider that accepts JSON-object mode and `max_tokens`. Never place secrets in a frontend variable.
+**Provider choice** defaults to `AI_PROVIDER=demo`. The hosted demo allows only this labeled deterministic report. For private use, an operator can explicitly configure `AI_PROVIDER=compatible`, a complete HTTPS chat-completions endpoint in `AI_URL`, `AI_MODEL` and a server-only `AI_API_KEY`. This mode can transmit data and incur charges. The demo requires none of those credentials. Use an approved provider that accepts JSON-object mode and `max_tokens`. Never place secrets in a frontend variable.
 
 Only allowlisted rule names, scores, categories, timestamps, amounts, currency and opaque evidence IDs enter the context. The adapter caps context at 4,096 bytes, requests at most 1,000 output tokens, allows two total attempts on transient failure and bounds the response size. Pydantic checks the report and verifies every citation against supplied evidence. The server rechecks session and privilege before saving. A failed review returns 503 and leaves the evidence accessible for manual review. A human controls case status. Neither provider has access to financial tools.
 
 ## HTTP API
+
+The table describes the local API. Hosted mode disables registration, password sign-in, account creation and interactive API documentation. `GET /ready` checks the hosted database. Hosted capacity limits can return 429 with `Retry-After`.
 
 Use UTF-8 JSON, keep the session cookie, and set `X-Requested-With: Meridian` on every write. Deposits and transfers also require an `Idempotency-Key` of 8–128 letters, digits or `_ . : -` characters. Generate a fresh random key for each new instruction. The [interactive schema](http://127.0.0.1:8000/docs) describes the headers and errors.
 
@@ -145,7 +154,7 @@ Use UTF-8 JSON, keep the session cookie, and set `X-Requested-With: Meridian` on
 | --- | --- |
 | `GET /health`, `GET /config` | Public process liveness and non-secret UI settings |
 | `POST /auth/register`, `POST /auth/login` | Username and password. Sets a session cookie. Registration creates a customer and returns 201 |
-| `POST /auth/demo` | Development-only analyst sign-in with explicit demo opt-in |
+| `POST /auth/demo` | Shared analyst with explicit development opt-in, or a fresh isolated analyst in hosted mode |
 | `GET /auth/me`, `POST /auth/logout` | Current identity or revoke the current session with 204 |
 | `POST /accounts`, `GET /accounts` | Create with `owner` and `currency: "USD"`, returning 201 plus `Location`, or list owned accounts |
 | `GET /accounts/{id}`, `GET /accounts/{id}/balance` | Owner only |
@@ -161,7 +170,7 @@ Expect 400 for bad encoding or Host, 401 for a missing or expired session or inv
 
 ## Tests and next steps
 
-**Local result on December 17, 2026** — 117 pytest cases and three Playwright browser scenarios passed. The optimized live HTTP smoke test, migration checks, TypeScript/Vite build, Ruff, Bandit, package consistency, dependency audits and tracked-file scan passed. [VERIFICATION.md](VERIFICATION.md) gives the reproduction commands, observed outcomes and exclusions.
+**Local result on December 17, 2026** — 125 pytest cases and five Playwright browser scenarios passed, including two over HTTPS in hosted mode. The optimized live HTTP smoke test, migration checks, TypeScript/Vite build, Ruff, Bandit, package consistency, dependency audits and tracked-file scan passed. [VERIFICATION.md](VERIFICATION.md) gives the reproduction commands, observed outcomes and exclusions.
 
 ```sh
 docker compose exec web python -m pytest -q -p no:cacheprovider
@@ -171,6 +180,6 @@ docker compose exec web python -O scripts/smoke_test.py
 
 The smoke test adds a synthetic customer to the development database. Browser tests post funds and change case state. Use a disposable demo for those tests. The pytest fixtures use an isolated schema in a separate database ending in `_test`.
 
-Current tradeoffs include a shared demo identity, broad analyst visibility into security events, unpaginated account and transaction lists, a single simulated funding account, and synchronous model requests. Future work includes tighter case assignment, MFA, rate limits, isolated migration credentials, tamper-resistant audit export, pagination, reversal workflows and measured model evaluation. See the [learning guide](LEARNING_GUIDE.md) for exercises and design tradeoffs.
+Current tradeoffs include a shared local demo identity, broad analyst visibility inside each workspace, unpaginated account and transaction lists, a single simulated funding account, and synchronous model requests. Future work includes tighter case assignment, MFA, stronger abuse controls, isolated migration credentials, tamper-resistant audit export, pagination, reversal workflows and measured model evaluation. See the [learning guide](LEARNING_GUIDE.md) for exercises and design tradeoffs.
 
 [MIT license](LICENSE)

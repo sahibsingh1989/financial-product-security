@@ -19,44 +19,47 @@ ACCOUNTS = [
 
 
 def seed(db: Session, cfg: Settings, anchor=None):
-    if not cfg.demo:
+    if not cfg.demo and not (cfg.hosted and db.info.get("visitor_schema")):
         raise RuntimeError(
             "Seeding is available only in an explicitly enabled development demo"
         )
-    if db.get(User, DEMO_ID):
+    actor = uid("usr") if cfg.hosted else DEMO_ID
+    accounts = [uid("acc") for _ in NAMES] if cfg.hosted else ACCOUNTS
+    if db.get(User, actor):
         return False
     db.info["settings"] = cfg
     base = (anchor or now()).replace(microsecond=0) - timedelta(minutes=10)
     db.add(
         User(
-            id=DEMO_ID,
+            id=actor,
             username="alex.morgan",
             role="analyst",
             demo=True,
-            password_hash=hasher.hash(secrets.token_urlsafe(36)),
+            # The hosted profile exposes no password authentication route.
+            password_hash="!" if cfg.hosted else hasher.hash(secrets.token_urlsafe(36)),
             created_at=base - timedelta(days=31),
         )
     )
     db.flush()
-    for index, (name, account) in enumerate(zip(NAMES, ACCOUNTS, strict=True)):
+    for index, (name, account) in enumerate(zip(NAMES, accounts, strict=True)):
         created = base - timedelta(days=30) + timedelta(seconds=index)
         db.info["request_id"] = uid("req")
         db.add(
             Wallet(
                 id=account,
                 owner=name,
-                user_id=DEMO_ID,
+                user_id=actor,
                 created_at=created,
             )
         )
         record(
             db,
             "account_created",
-            DEMO_ID,
+            actor,
             resource=account,
             at=created,
         )
-    operating, reserve, vendors = ACCOUNTS
+    operating, reserve, vendors = accounts
 
     def add(days, minutes, target, cents, source=None):
         db.info["request_id"] = uid("req")
@@ -64,7 +67,7 @@ def seed(db: Session, cfg: Settings, anchor=None):
         request = Transfer(source_id=source, **body) if source else Deposit(**body)
         posting(
             db,
-            DEMO_ID,
+            actor,
             request,
             f"seed-{days}-{minutes}-{target}",
             at=base - timedelta(days=days, minutes=minutes),
@@ -117,7 +120,7 @@ def seed(db: Session, cfg: Settings, anchor=None):
         db.info["request_id"] = uid("req")
         posting(
             db,
-            DEMO_ID,
+            actor,
             Transfer(
                 source_id=operating,
                 destination_id=vendors,

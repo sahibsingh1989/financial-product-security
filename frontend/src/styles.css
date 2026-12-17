@@ -329,6 +329,61 @@ header,
 .loginBox {
   width: min(100%, 380px);
 }
+.invitation {
+  width: min(100%, 410px);
+}
+.duration {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+.invitation h1 {
+  font-size: clamp(27px, 2.5vw, 36px);
+}
+.tour {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 21px;
+  margin: 32px 0;
+}
+.tour li {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+}
+.tour li:nth-child(2) .token {
+  background: #fff1dd;
+  color: #ae641b;
+}
+.tour li:last-child .token {
+  background: #e2f6ef;
+  color: #157861;
+}
+.tour p {
+  font-size: 13px;
+  margin-top: 3px;
+}
+.invitation .primary {
+  min-height: 47px;
+  font-size: 14px;
+  gap: 13px;
+}
+.invitation .error {
+  margin-bottom: 14px;
+}
+.resetDemo {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.resetActions {
+  margin-top: 20px;
+  justify-content: flex-end;
+}
 .loginBox > p {
   margin-top: 8px;
 }
@@ -1475,6 +1530,26 @@ dialog::backdrop {
   }
   .acctCard > strong {
     font-size: 22px;
+  }
+}
+@media (max-width: 520px) {
+  .tools {
+    gap: 3px;
+  }
+  .resetDemo {
+    font-size: 11px;
+    gap: 4px;
+  }
+  .tools .bell {
+    display: none;
+  }
+  .invitation .hint {
+    font-size: 11px;
+  }
+  header strong {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 @media (prefers-reduced-motion: reduce) {

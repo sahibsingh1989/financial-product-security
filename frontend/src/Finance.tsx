@@ -57,6 +57,22 @@ export function Overview({ data, config, open, inspect }: FinanceProps) {
   const total = accounts.reduce((sum, a) => sum + a.balance_cents, 0);
   const alerts = security?.alerts.filter((a) => a.status === "open");
   const transfers = transactions.filter((t) => t.kind === "transfer");
+  const scenario = config.demo && security && accounts.length >= 2 && (
+    <section className="scenario">
+      <FlaskConical size={20} />
+      <div>
+        <strong>{config.hosted ? "Try a flagged payment" : "Test the detection rules"}</strong>
+        <span>
+          {config.hosted
+            ? "Confirm the transfer to open its alert, then run an investigation."
+            : "Review a flagged transfer from posting to investigation."}
+        </span>
+      </div>
+      <button className="secondary" onClick={() => open("scenario")}>
+        Simulate large transfer
+      </button>
+    </section>
+  );
   return (
     <>
       <PageHeading title="Overview" text="Balances and activity across your accounts.">
@@ -101,16 +117,19 @@ export function Overview({ data, config, open, inspect }: FinanceProps) {
           </Metric>
         )}
       </div>
+      {config.hosted && scenario}
       <div className="overviewGrid">
         <Volume items={transactions} />
         <Panel
           title="My accounts"
           extra="accounts"
           action={
-            <button className="link" onClick={() => open("account")}>
-              <CirclePlus size={16} />
-              Add
-            </button>
+            !config.hosted && (
+              <button className="link" onClick={() => open("account")}>
+                <CirclePlus size={16} />
+                Add
+              </button>
+            )
           }
         >
           {!accounts.length ? (
@@ -136,18 +155,7 @@ export function Overview({ data, config, open, inspect }: FinanceProps) {
           </button>
         </Panel>
       </div>
-      {config.demo && security && accounts.length >= 2 && (
-        <section className="scenario">
-          <FlaskConical size={20} />
-          <div>
-            <strong>Test the detection rules</strong>
-            <span>Review a flagged transfer from posting to investigation.</span>
-          </div>
-          <button className="secondary" onClick={() => open("scenario")}>
-            Simulate large transfer
-          </button>
-        </section>
-      )}
+      {!config.hosted && scenario}
       <Panel
         title="Recent activity"
         extra="tablePanel"
@@ -163,14 +171,16 @@ export function Overview({ data, config, open, inspect }: FinanceProps) {
   );
 }
 
-export function Accounts({ data, open }: FinanceProps) {
+export function Accounts({ data, open, config }: FinanceProps) {
   return (
     <>
       <PageHeading title="Accounts" text="Manage your simulated USD accounts.">
-        <button className="primary" onClick={() => open("account")}>
-          <Plus size={18} />
-          New account
-        </button>
+        {!config.hosted && (
+          <button className="primary" onClick={() => open("account")}>
+            <Plus size={18} />
+            New account
+          </button>
+        )}
       </PageHeading>
       <div className="accountCards">
         {data.accounts.map((a) => (
@@ -507,7 +517,7 @@ export function Operation({
                         {a.owner} · {a.account_id.slice(-4)}
                       </option>
                     ))}
-                  {transfer && <option value="external">Another account by ID</option>}
+                  {transfer && !config.hosted && <option value="external">Another account by ID</option>}
                 </select>
               </Field>
               {target === "external" && (

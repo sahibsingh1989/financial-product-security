@@ -276,6 +276,7 @@ def test_demo_reseed_and_production_gate(sessions, monkeypatch):
         assert len(console(c)["alerts"]) >= 4
         monkeypatch.setenv("APP_ENV", "production")
         monkeypatch.setenv("DEMO_MODE", "true")
+        monkeypatch.setenv("ALLOWED_HOSTS", "testserver")
         locked = Settings.load()
         assert not locked.demo and locked.secure_cookie
         with TestClient(

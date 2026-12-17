@@ -13,6 +13,7 @@ import {
   LogOut,
   Menu,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -35,7 +36,7 @@ import {
 import { Session } from "./Session";
 import { Accounts, History, Ledger, Operation, Overview, type Action } from "./Finance";
 import { Operations, Alerts, CaseView, Events, Reports } from "./Security";
-import { Loading, Logo, Problem } from "./ui";
+import { Loading, Logo, Problem, Modal } from "./ui";
 
 const workspace = [
   ["overview", "Overview", LayoutDashboard],
@@ -68,6 +69,9 @@ function Dashboard({
     [revision, bump] = useState(0);
   const [action, open] = useState<Action | null>(null),
     [ledger, show] = useState<{ id: string; alertId?: string } | null>(null);
+  const [confirmReset, confirm] = useState(false),
+    [resetting, setResetting] = useState(false),
+    [resetError, showResetError] = useState("");
   const allowed = user.role !== "customer";
   const [page, id] = route.split("?")[0].split("/");
   const section =
@@ -140,6 +144,19 @@ function Dashboard({
       else fail(errorText(e));
     }
   }
+  async function resetDemo() {
+    if (resetting) return;
+    setResetting(true);
+    showResetError("");
+    try {
+      await api<User>("/auth/demo", {});
+      history.replaceState(null, "", "#overview");
+      location.reload();
+    } catch (e) {
+      showResetError(errorText(e));
+      setResetting(false);
+    }
+  }
   const inspect = (id: string, alertId?: string) => show({ id, alertId });
   function content(data: Data) {
     const props = { data, config, open, inspect },
@@ -201,7 +218,7 @@ function Dashboard({
         <div className="sideBottom">
           <div className="environment">
             <FlaskConical size={16} />
-            Simulation only
+            {config.hosted ? "Private demo" : "Simulation only"}
           </div>
           <div className="profile">
             <span className="avatar">
@@ -233,6 +250,18 @@ function Dashboard({
           </span>
           <strong>{section[1]}</strong>
           <div className="tools">
+            {config.hosted && (
+              <button
+                className="link resetDemo"
+                onClick={() => {
+                  showResetError("");
+                  confirm(true);
+                }}
+              >
+                <RotateCcw size={15} />
+                Reset demo
+              </button>
+            )}
             {updated && <span>Updated {updated}</span>}
             <button
               className="icon"
@@ -260,6 +289,28 @@ function Dashboard({
         <Operation action={action} config={config} data={data} close={() => open(null)} done={done} />
       )}
       {ledger && data && <Ledger {...ledger} accounts={data.accounts} close={() => show(null)} />}
+      {confirmReset && (
+        <Modal
+          title="Reset your demo?"
+          onClose={() => {
+            if (!resetting) confirm(false);
+          }}
+        >
+          <p>
+            This clears your simulated transfers, alerts and reports in this browser. You’ll start with
+            three fresh accounts.
+          </p>
+          <Problem text={resetError} />
+          <div className="actions resetActions">
+            <button className="secondary" disabled={resetting} onClick={() => confirm(false)}>
+              Cancel
+            </button>
+            <button className="primary" disabled={resetting} onClick={resetDemo}>
+              {resetting ? "Resetting…" : "Start fresh"}
+            </button>
+          </div>
+        </Modal>
+      )}
       {toast && (
         <div role="status" className="toast">
           <CircleCheck size={18} />
@@ -277,14 +328,16 @@ function App() {
   useEffect(() => {
     async function boot() {
       const cfg = await api<Config>("/config");
-      try {
-        enter(await api<User>("/auth/me"));
-      } catch (e) {
-        if (!(e instanceof Failure && e.status === 401)) throw e;
+      if (!cfg.hosted || cfg.returning) {
+        try {
+          enter(await api<User>("/auth/me"));
+        } catch (e) {
+          if (!(e instanceof Failure && e.status === 401)) throw e;
+        }
       }
       configure(cfg);
     }
-    const expired = () => exit("Your session expired. Sign in again.");
+    const expired = () => exit("Your session ended. Open a new session to continue.");
     window.addEventListener("expired", expired);
     boot().catch((e) => fail(errorText(e)));
     return () => window.removeEventListener("expired", expired);

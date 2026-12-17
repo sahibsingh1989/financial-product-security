@@ -19,17 +19,22 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import hosted
 from app.audit import digest, record, reject
 from app.db import Login, User, now, uid
 
 router = APIRouter(prefix="/auth", tags=["Sessions"])
+credentials_router = APIRouter(prefix="/auth", tags=["Sessions"])
 hasher = PasswordHasher()
 dummy_hash = hasher.hash(secrets.token_urlsafe(32))
 COOKIE = "meridian_session"
 
 
 def session(request: Request) -> Iterator[Session]:
-    with request.app.state.sessions() as db:
+    state = request.app.state
+    with (
+        state.visitors.scoped(request) if state.settings.hosted else state.sessions()
+    ) as db:
         db.info.update(request_id=uid("req"), settings=request.app.state.settings)
         yield db
 
@@ -68,13 +73,18 @@ def require_write_header(request: Request, db: Session, actor: str | None = None
 
 
 def current(request: Request, db: DB) -> User:
-    key = request.cookies.get(COOKIE, "")
+    cfg = db.info["settings"]
+    key = request.cookies.get(hosted.COOKIE if cfg.hosted else COOKIE, "")
     if not key and request.url.path == "/auth/me":
         # Opening the sign-in page is a routine session probe.
         raise HTTPException(401, "Authentication required")
     login = db.get(Login, digest(key)) if key else None
     user = db.get(User, login.user_id) if login and login.expires_at > now() else None
-    if not user or (user.demo and not db.info["settings"].demo):
+    if (
+        not user
+        or (user.demo and not (cfg.demo or cfg.hosted))
+        or (cfg.hosted and (not user.demo or user.role != "analyst"))
+    ):
         reject(db, 401, "Authentication required", "session_denied", None)
     if request.method not in ("GET", "HEAD"):
         require_write_header(request, db, user.id)
@@ -94,12 +104,13 @@ def analyst(user: Actor, db: DB) -> User:
 Reviewer = Annotated[User, Depends(analyst)]
 
 
-def issue(user: User, db: Session, response: Response, request: Request):
-    old = request.cookies.get(COOKIE)
+def issue(user: User, db: Session, response: Response, request: Request, *, token=None):
+    config = db.info["settings"]
+    name = hosted.COOKIE if config.hosted else COOKIE
+    old = request.cookies.get(name)
     if old and (previous := db.get(Login, digest(old))):
         db.delete(previous)
-    config = db.info["settings"]
-    token = secrets.token_urlsafe(32)
+    token = token or secrets.token_urlsafe(32)
     db.add(
         Login(
             digest=digest(token),
@@ -110,7 +121,7 @@ def issue(user: User, db: Session, response: Response, request: Request):
     record(db, "login", user.id)
     db.commit()
     response.set_cookie(
-        COOKIE,
+        name,
         token,
         max_age=config.session_minutes * 60,
         httponly=True,
@@ -120,7 +131,7 @@ def issue(user: User, db: Session, response: Response, request: Request):
     return identity(user)
 
 
-@router.post("/register", status_code=201)
+@credentials_router.post("/register", status_code=201)
 def register(body: Credentials, db: DB, response: Response, request: Request):
     require_write_header(request, db)
     user = User(
@@ -136,7 +147,7 @@ def register(body: Credentials, db: DB, response: Response, request: Request):
     return issue(user, db, response, request)
 
 
-@router.post("/login")
+@credentials_router.post("/login")
 def login(body: Credentials, db: DB, response: Response, request: Request):
     require_write_header(request, db)
     user = db.scalar(select(User).where(User.username == body.username))
@@ -166,18 +177,22 @@ def me(user: Actor):
 
 @router.post("/logout", status_code=204)
 def logout(user: Actor, db: DB, request: Request, response: Response):
-    db.delete(db.get(Login, digest(request.cookies[COOKIE])))
+    cfg = db.info["settings"]
+    name = hosted.COOKIE if cfg.hosted else COOKIE
+    db.delete(db.get(Login, digest(request.cookies[name])))
     record(db, "logout", user.id)
     db.commit()
+    if cfg.hosted:
+        request.app.state.visitors.logout(request)
     response.delete_cookie(
-        COOKIE,
+        name,
         httponly=True,
         samesite="strict",
         secure=db.info["settings"].secure_cookie,
     )
 
 
-@router.post("/demo")
+@credentials_router.post("/demo")
 def demo_login(db: DB, request: Request, response: Response):
     from app.seed import DEMO_ID
 

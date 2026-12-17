@@ -1,0 +1,18 @@
+# One disposable service. No external database, API keys or paid resources.
+services:
+  - type: web
+    name: meridian-security-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.demo
+    autoDeployTrigger: "off"
+    healthCheckPath: /ready
+    envVars:
+      - key: APP_ENV
+        value: hosted-demo
+      - key: AI_PROVIDER
+        value: demo
+      - key: SESSION_MINUTES
+        value: "20"
+      - key: BIND_HOST
+        value: "0.0.0.0"

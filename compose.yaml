@@ -34,6 +34,8 @@ services:
       OUTFLOW_PERCENT: ${OUTFLOW_PERCENT:-80}
       FLAG_REPLAYS: ${FLAG_REPLAYS:-true}
       AI_PROVIDER: ${AI_PROVIDER:-demo}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-127.0.0.1,localhost}
+      SECURE_COOKIE: ${SECURE_COOKIE:-false}
       AI_URL: ${AI_URL:-}
       AI_MODEL: ${AI_MODEL:-}
       AI_API_KEY: ${AI_API_KEY:-}

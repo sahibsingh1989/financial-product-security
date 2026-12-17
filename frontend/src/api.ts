@@ -1,5 +1,12 @@
 export type User = { id: string; username: string; role: "analyst" | "admin" | "customer" };
-export type Config = { demo: boolean; provider: "demo" | "compatible"; large_cents: number };
+export type Config = {
+  demo: boolean;
+  hosted: boolean;
+  returning: boolean;
+  session_minutes: number;
+  provider: "demo" | "compatible";
+  large_cents: number;
+};
 export type Account = { account_id: string; owner: string; balance_cents: number; currency: "USD" };
 export type Payment = {
   id: string;

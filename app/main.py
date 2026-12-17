@@ -1,15 +1,16 @@
 from pathlib import Path
 
-from fastapi import FastAPI, Request, Response, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 
-from app import auth, payments, repository, security
+from app import auth, hosted, payments, repository, security
 from app.audit import record
 from app.auth import DB, Actor
 from app.config import Settings
@@ -80,7 +81,10 @@ class LedgerAPI(FastAPI):
 
 
 def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.load()
     application = LedgerAPI(
+        lifespan=hosted.lifespan,
+        openapi_url=None if settings.hosted else "/openapi.json",
         title="Financial Product Security API",
         version="0.2.0",
         description="Simulated USD ledger. Sign in for a session cookie. Send X-Requested-With: Meridian on writes.",
@@ -119,8 +123,24 @@ def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
         if sessions is not None
         else sessionmaker(connect(), expire_on_commit=False)
     )
-    application.state.settings = settings or Settings.load()
+    application.state.settings = settings
     application.include_router(auth.router)
+    if settings.hosted:
+        application.state.visitors = hosted.Visitors(
+            application.state.sessions, settings
+        )
+
+        @application.post("/auth/demo")
+        def visitor(request: Request, response: Response):
+            return application.state.visitors.start(request, response)
+
+        @application.get("/ready")
+        def ready():
+            with application.state.sessions() as db:
+                db.execute(text("SELECT 1"))
+            return {"status": "ready"}
+    else:
+        application.include_router(auth.credentials_router)
     application.include_router(payments.router)
     application.include_router(security.router)
     static = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -134,21 +154,53 @@ def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
             return FileResponse(static / "index.html")
 
     @application.get("/config", tags=["Environment"])
-    def config():
+    def config(request: Request):
         settings = application.state.settings
         return {
-            "demo": settings.demo,
+            "demo": settings.demo or settings.hosted,
+            "hosted": settings.hosted,
+            "returning": settings.hosted
+            and application.state.visitors.returning(request),
+            "session_minutes": settings.session_minutes,
             "provider": settings.provider,
             "large_cents": settings.large_cents,
         }
 
     @application.middleware("http")
     async def browser_headers(request: Request, call_next):
-        response = await call_next(request)
+        response = None
+        if settings.hosted:
+            if request.method not in {"GET", "HEAD"} and (
+                request.headers.get("X-Requested-With") != "Meridian"
+                or request.headers.get("Sec-Fetch-Site") not in (None, "same-origin")
+                or (
+                    request.headers.get("origin") is not None
+                    and request.headers["origin"]
+                    != "https://" + request.headers["host"]
+                )
+            ):
+                response = JSONResponse({"detail": "Request denied"}, status_code=403)
+            elif request.url.path not in {
+                "/health",
+                "/ready",
+            } and not application.state.visitors.allow(request):
+                response = JSONResponse(
+                    {"detail": hosted.RETRY},
+                    status_code=429,
+                    headers={"Retry-After": "60"},
+                )
+        if response is None:
+            response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        if settings.hosted:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+            response.headers["Permissions-Policy"] = (
+                "camera=(), microphone=(), geolocation=()"
+            )
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         if request.url.path == "/":
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
@@ -162,14 +214,20 @@ def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
     application.add_middleware(BodyLimitMiddleware)
     application.add_middleware(
         TrustedHostMiddleware,
-        allowed_hosts=["127.0.0.1", "localhost", "testserver"],
+        allowed_hosts=list(settings.allowed_hosts),
         www_redirect=False,
     )
 
     @application.exception_handler(RequestValidationError)
     def validation_error(_request: Request, _error):
-        if _request.url.path in {"/deposits", "/transfers"}:
-            with application.state.sessions() as audit:
+        if _request.url.path in {"/deposits", "/transfers"} and (
+            not settings.hosted or getattr(_request.state, "actor", None)
+        ):
+            with (
+                application.state.visitors.scoped(_request)
+                if settings.hosted
+                else application.state.sessions()
+            ) as audit:
                 audit.info["settings"] = application.state.settings
                 record(
                     audit,
@@ -211,6 +269,8 @@ def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
     def create_account(
         request: AccountCreate, response: Response, user: Actor, db: DB
     ) -> Account:
+        if settings.hosted:
+            raise HTTPException(403, "The public demo uses preset accounts.")
         account = repository.create(db, user.id, request)
         response.headers["Location"] = f"/accounts/{account.account_id}"
         return account
