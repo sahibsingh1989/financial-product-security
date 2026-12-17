@@ -23,3 +23,10 @@ htmlcov/
 private/
 attachments/
 Pasted text.txt
+node_modules/
+dist/
+*.tsbuildinfo
+test-results/
+playwright-report/
+.audit/
+.pgdata/

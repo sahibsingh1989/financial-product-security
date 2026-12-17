@@ -1,0 +1,170 @@
+"""Opaque sessions. Only digests are persisted. Privileges come from the database."""
+
+import secrets
+from collections.abc import Iterator
+from datetime import timedelta
+from typing import Annotated
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+)
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.audit import digest, record, reject
+from app.db import Login, User, now, uid
+
+router = APIRouter(prefix="/auth", tags=["Sessions"])
+hasher = PasswordHasher()
+dummy_hash = hasher.hash(secrets.token_urlsafe(32))
+COOKIE = "meridian_session"
+
+
+def session(request: Request) -> Iterator[Session]:
+    with request.app.state.sessions() as db:
+        db.info.update(request_id=uid("req"), settings=request.app.state.settings)
+        yield db
+
+
+DB = Annotated[Session, Depends(session)]
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z0-9._-]{3,48}$"
+        ),
+    ]
+    password: SecretStr
+
+    @field_validator("password")
+    @classmethod
+    def valid(cls, value):
+        raw = value.get_secret_value()
+        if not 12 <= len(raw) <= 128 or not raw.strip():
+            raise ValueError("Invalid password length")
+        raw.encode("utf-8")
+        return value
+
+
+def identity(user: User):
+    return {"id": user.id, "username": user.username, "role": user.role}
+
+
+def current(request: Request, db: DB) -> User:
+    key = request.cookies.get(COOKIE, "")
+    login = db.get(Login, digest(key)) if key else None
+    user = db.get(User, login.user_id) if login and login.expires_at > now() else None
+    if not user or (user.demo and not db.info["settings"].demo):
+        reject(db, 401, "Authentication required", "session_denied", None)
+    # A cross-origin form cannot set this header. No cross-origin requests are allowed.
+    if (
+        request.method not in ("GET", "HEAD")
+        and request.headers.get("X-Requested-With") != "Meridian"
+    ):
+        reject(db, 403, "Request denied", "request_denied", user.id)
+    request.state.actor = user.id
+    return user
+
+
+Actor = Annotated[User, Depends(current)]
+
+
+def analyst(user: Actor, db: DB) -> User:
+    if user.role not in ("analyst", "admin"):
+        reject(db, 403, "Access denied", "privilege_denied", user.id)
+    return user
+
+
+Reviewer = Annotated[User, Depends(analyst)]
+
+
+def issue(user: User, db: Session, response: Response, request: Request):
+    old = request.cookies.get(COOKIE)
+    if old and (previous := db.get(Login, digest(old))):
+        db.delete(previous)
+    config = db.info["settings"]
+    token = secrets.token_urlsafe(32)
+    db.add(
+        Login(
+            digest=digest(token),
+            user_id=user.id,
+            expires_at=now() + timedelta(minutes=config.session_minutes),
+        )
+    )
+    record(db, "login", user.id)
+    db.commit()
+    response.set_cookie(
+        COOKIE,
+        token,
+        max_age=config.session_minutes * 60,
+        httponly=True,
+        secure=config.secure_cookie,
+        samesite="strict",
+    )
+    return identity(user)
+
+
+@router.post("/register", status_code=201)
+def register(body: Credentials, db: DB, response: Response, request: Request):
+    user = User(
+        username=body.username,
+        password_hash=hasher.hash(body.password.get_secret_value()),
+    )
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError:
+        reject(db, 409, "Registration unavailable", "registration_failed", None)
+    record(db, "registration", user.id)
+    return issue(user, db, response, request)
+
+
+@router.post("/login")
+def login(body: Credentials, db: DB, response: Response, request: Request):
+    user = db.scalar(select(User).where(User.username == body.username))
+    try:
+        hasher.verify(
+            user.password_hash if user else dummy_hash, body.password.get_secret_value()
+        )
+    except VerificationError:
+        pass
+    else:
+        if user and (not user.demo or db.info["settings"].demo):
+            return issue(user, db, response, request)
+    reject(
+        db,
+        401,
+        "Invalid credentials",
+        "login_failed",
+        None,
+        subject=digest(body.username),
+    )
+
+
+@router.get("/me")
+def me(user: Actor):
+    return identity(user)
+
+
+@router.post("/logout", status_code=204)
+def logout(user: Actor, db: DB, request: Request, response: Response):
+    db.delete(db.get(Login, digest(request.cookies[COOKIE])))
+    record(db, "logout", user.id)
+    db.commit()
+    response.delete_cookie(
+        COOKIE,
+        httponly=True,
+        samesite="strict",
+        secure=db.info["settings"].secure_cookie,
+    )

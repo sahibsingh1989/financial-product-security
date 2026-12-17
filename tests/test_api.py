@@ -1,14 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import create_app
-
-
-@pytest.fixture
-def client():
-    with TestClient(create_app()) as test_client:
-        yield test_client
-
 
 def create_account(client):
     return client.post("/accounts", json={"owner": "Test User", "currency": "USD"})
@@ -104,7 +96,10 @@ def test_trim_owner_and_allow_unicode(client):
     assert response.json()["owner"] == "José 李"
 
 
-def test_app_instances_do_not_share_accounts(client):
+def test_separate_users_do_not_share_accounts(client):
     account_id = create_account(client).json()["account_id"]
-    with TestClient(create_app()) as separate_client:
+    from conftest import signup
+
+    with TestClient(client.app) as separate_client:
+        signup(separate_client, "separate")
         assert separate_client.get(f"/accounts/{account_id}").status_code == 404

@@ -3,19 +3,11 @@ import re
 from uuid import UUID
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.main import create_app
 from app.middleware import MAX_BODY_BYTES
 from app.models import Account, AccountBalance, AccountCreate
 from app.store import AccountStore
-
-
-@pytest.fixture
-def client():
-    with TestClient(create_app(), raise_server_exceptions=False) as client:
-        yield client
 
 
 @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
@@ -137,24 +129,16 @@ def test_money_models_reject_coercion(model, value):
         model(account_id="acc_test", owner="Name", currency="USD", balance_cents=value)
 
 
-def test_injected_nonzero_balance():
-    class SeededStore(AccountStore):
-        def get(self, account_id):
-            if account_id == "acc_seed":
-                return Account(
-                    account_id=account_id,
-                    owner="Synthetic",
-                    currency="USD",
-                    balance_cents=12345,
-                )
-            return None
+def test_injected_nonzero_balance(client):
+    from conftest import pay, wallet
 
-    with TestClient(create_app(store=SeededStore())) as client:
-        for suffix in ["", "/balance"]:
-            response = client.get("/accounts/acc_seed" + suffix)
-            assert response.status_code == 200
-            assert response.json()["balance_cents"] == 12345
-            assert type(response.json()["balance_cents"]) is int
+    account_id = wallet(client)
+    assert pay(client, account_id, 12345).status_code == 200
+    for suffix in ["", "/balance"]:
+        response = client.get(f"/accounts/{account_id}{suffix}")
+        assert response.status_code == 200
+        assert response.json()["balance_cents"] == 12345
+        assert type(response.json()["balance_cents"]) is int
 
 
 @pytest.mark.parametrize("extra,expected", [(0, 201), (1, 413)])

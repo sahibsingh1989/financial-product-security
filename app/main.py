@@ -1,18 +1,28 @@
-from fastapi import FastAPI, HTTPException, Response, status
+from pathlib import Path
+
+from fastapi import FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 
+from app import auth, payments, repository
+from app.audit import record
+from app.auth import DB, Actor
+from app.config import Settings
+from app.db import connect
 from app.middleware import BodyLimitMiddleware
 from app.models import Account, AccountBalance, AccountCreate, ErrorResponse
-from app.store import AccountStore
 
 
-def create_app(store: AccountStore | None = None) -> FastAPI:
+def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
     application = FastAPI(
         title="Financial Product Security API",
-        version="0.1.0",
-        description="Educational in-memory prototype. No authentication or authorization.",
+        version="0.2.0",
+        description="Simulated USD ledger. Sign in for a session cookie. Send X-Requested-With: Meridian on writes.",
         redirect_slashes=False,
         responses={
             400: {
@@ -43,7 +53,46 @@ def create_app(store: AccountStore | None = None) -> FastAPI:
             },
         },
     )
-    store = store if store is not None else AccountStore()
+    application.state.sessions = (
+        sessions
+        if sessions is not None
+        else sessionmaker(connect(), expire_on_commit=False)
+    )
+    application.state.settings = settings or Settings.load()
+    application.include_router(auth.router)
+    application.include_router(payments.router)
+    static = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+    if (static / "assets").is_dir():
+        application.mount(
+            "/assets", StaticFiles(directory=static / "assets"), name="assets"
+        )
+
+        @application.get("/", include_in_schema=False)
+        def index():
+            return FileResponse(static / "index.html")
+
+    @application.get("/config", tags=["Environment"])
+    def config():
+        settings = application.state.settings
+        return {"demo": settings.demo, "provider": settings.provider}
+
+    @application.middleware("http")
+    async def browser_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path == "/":
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+            )
+        return response
+
+    @application.exception_handler(SQLAlchemyError)
+    async def unavailable(request, error):
+        return JSONResponse(status_code=503, content={"detail": "Database unavailable"})
+
     application.add_middleware(BodyLimitMiddleware)
     application.add_middleware(
         TrustedHostMiddleware,
@@ -52,15 +101,23 @@ def create_app(store: AccountStore | None = None) -> FastAPI:
     )
 
     @application.exception_handler(RequestValidationError)
-    async def validation_error(_request, _error):
+    def validation_error(_request: Request, _error):
+        if _request.url.path in {"/deposits", "/transfers"}:
+            with application.state.sessions() as audit:
+                audit.info["settings"] = application.state.settings
+                record(
+                    audit,
+                    "payment_invalid",
+                    getattr(_request.state, "actor", None),
+                    "rejected",
+                )
+                audit.commit()
         # Never serialize error input, user-controlled field names, or contexts.
         return JSONResponse(status_code=422, content={"detail": "Invalid request body"})
 
-    def find_account(account_id: str) -> Account:
-        account = store.get(account_id)
-        if account is None:
-            raise HTTPException(status_code=404, detail="Account not found")
-        return account
+    @application.get("/accounts", response_model=list[Account])
+    def list_accounts(user: Actor, db: DB):
+        return repository.owned(db, user.id)
 
     @application.get("/health")
     def health() -> dict[str, str]:
@@ -85,8 +142,10 @@ def create_app(store: AccountStore | None = None) -> FastAPI:
             }
         },
     )
-    def create_account(request: AccountCreate, response: Response) -> Account:
-        account = store.create(request)
+    def create_account(
+        request: AccountCreate, response: Response, user: Actor, db: DB
+    ) -> Account:
+        account = repository.create(db, user.id, request)
         response.headers["Location"] = f"/accounts/{account.account_id}"
         return account
 
@@ -103,8 +162,8 @@ def create_app(store: AccountStore | None = None) -> FastAPI:
             }
         },
     )
-    def get_account(account_id: str) -> Account:
-        return find_account(account_id)
+    def get_account(account_id: str, user: Actor, db: DB) -> Account:
+        return repository.get(db, user.id, account_id)
 
     @application.get(
         "/accounts/{account_id}/balance",
@@ -119,8 +178,8 @@ def create_app(store: AccountStore | None = None) -> FastAPI:
             }
         },
     )
-    def get_balance(account_id: str) -> AccountBalance:
-        account = find_account(account_id)
+    def get_balance(account_id: str, user: Actor, db: DB) -> AccountBalance:
+        account = repository.get(db, user.id, account_id)
         return AccountBalance(**account.model_dump(exclude={"owner"}))
 
     return application

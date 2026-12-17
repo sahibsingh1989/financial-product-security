@@ -1,13 +1,16 @@
 """Start Uvicorn on loopback, check real HTTP responses, and stop it."""
 
 import json
+import os
 import socket
 import subprocess
 import sys
 import time
+from http.cookiejar import CookieJar
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener
+from uuid import uuid4
 
 
 def check(condition: bool, message: str) -> None:
@@ -16,6 +19,9 @@ def check(condition: bool, message: str) -> None:
 
 
 def main() -> None:
+    if os.getenv("APP_ENV") != "development":
+        raise RuntimeError("Use a disposable development database for smoke tests")
+    urlopen = build_opener(HTTPCookieProcessor(CookieJar())).open
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -37,7 +43,12 @@ def main() -> None:
     def request(path, payload=None):
         data = None if payload is None else json.dumps(payload).encode()
         req = Request(
-            base + path, data=data, headers={"Content-Type": "application/json"}
+            base + path,
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "X-Requested-With": "Meridian",
+            },
         )
         with urlopen(req, timeout=3) as response:
             return response.status, json.load(response)
@@ -57,6 +68,19 @@ def main() -> None:
                     raise RuntimeError("Uvicorn startup timed out")
                 time.sleep(0.1)
 
+        import secrets
+
+        check(
+            request(
+                "/auth/register",
+                {
+                    "username": "qa_" + uuid4().hex,
+                    "password": secrets.token_urlsafe(18),
+                },
+            )[0]
+            == 201,
+            "Registration failed",
+        )
         status, account = request(
             "/accounts", {"owner": "Smoke Test", "currency": "USD"}
         )
@@ -77,6 +101,40 @@ def main() -> None:
             ),
             "Balance retrieval mismatch",
         )
+
+        def post_money(endpoint, body):
+            req = Request(
+                base + endpoint,
+                data=json.dumps(body).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Requested-With": "Meridian",
+                    "Idempotency-Key": uuid4().hex,
+                },
+            )
+            with urlopen(req, timeout=4) as response:
+                return json.load(response)
+
+        target = request("/accounts", {"owner": "Reserve", "currency": "USD"})[1][
+            "account_id"
+        ]
+        post_money(
+            "/deposits", {"destination_id": account["account_id"], "amount_cents": 2000}
+        )
+        tx = post_money(
+            "/transfers",
+            {
+                "source_id": account["account_id"],
+                "destination_id": target,
+                "amount_cents": 650,
+            },
+        )
+        check(
+            request(path + "/balance")[1]["balance_cents"] == 1350,
+            "Incorrect posted balance",
+        )
+        legs = request("/transactions/" + tx["id"])[1]["entries"]
+        check([row["change_cents"] for row in legs] == [-650, 650], "Ledger mismatch")
         for path, payload, expected in [
             ("/accounts/missing", None, 404),
             ("/accounts/missing/balance", None, 404),
@@ -109,7 +167,10 @@ def main() -> None:
             req = Request(
                 base + "/accounts",
                 data=body,
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Requested-With": "Meridian",
+                },
             )
             try:
                 with urlopen(req, timeout=3):
