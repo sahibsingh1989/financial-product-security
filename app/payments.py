@@ -1,5 +1,6 @@
 """Post once, lock consistently, and commit the payment, legs, balances and event together."""
 
+from datetime import UTC
 from typing import Annotated
 
 from fastapi import APIRouter, Header
@@ -120,7 +121,7 @@ def posting(
                 created_at=payment.created_at,
             )
         )
-    record(db, kind, actor, payment=payment, resource=controlled)
+    record(db, kind, actor, payment=payment, resource=controlled, at=at)
     return payment, False
 
 
@@ -132,7 +133,7 @@ def present(p: Payment):
         destination_id=p.destination_id,
         amount_cents=p.amount_cents,
         status=p.status,
-        created_at=p.created_at,
+        created_at=p.created_at.astimezone(UTC),
     )
 
 

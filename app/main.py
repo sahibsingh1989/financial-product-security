@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 
-from app import auth, payments, repository
+from app import auth, payments, repository, security
 from app.audit import record
 from app.auth import DB, Actor
 from app.config import Settings
@@ -61,6 +61,7 @@ def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
     application.state.settings = settings or Settings.load()
     application.include_router(auth.router)
     application.include_router(payments.router)
+    application.include_router(security.router)
     static = Path(__file__).resolve().parents[1] / "frontend" / "dist"
     if (static / "assets").is_dir():
         application.mount(
@@ -74,7 +75,11 @@ def create_app(*, sessions=None, settings: Settings | None = None) -> FastAPI:
     @application.get("/config", tags=["Environment"])
     def config():
         settings = application.state.settings
-        return {"demo": settings.demo, "provider": settings.provider}
+        return {
+            "demo": settings.demo,
+            "provider": settings.provider,
+            "large_cents": settings.large_cents,
+        }
 
     @application.middleware("http")
     async def browser_headers(request: Request, call_next):

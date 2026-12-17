@@ -168,3 +168,18 @@ def logout(user: Actor, db: DB, request: Request, response: Response):
         samesite="strict",
         secure=db.info["settings"].secure_cookie,
     )
+
+
+@router.post("/demo")
+def demo_login(db: DB, request: Request, response: Response):
+    from app.seed import DEMO_ID
+
+    if (
+        not db.info["settings"].demo
+        or request.headers.get("X-Requested-With") != "Meridian"
+    ):
+        reject(db, 404, "Not found", "demo_denied", None)
+    user = db.get(User, DEMO_ID)
+    if not user or not user.demo or user.role != "analyst":
+        reject(db, 404, "Development account unavailable", "demo_denied", None)
+    return issue(user, db, response, request)

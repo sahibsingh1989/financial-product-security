@@ -13,6 +13,8 @@ class Settings:
     burst_count: int = 3
     denial_count: int = 3
     window_seconds: int = 60
+    outflow_percent: int = 80
+    flag_replays: bool = True
     provider: str = "demo"
 
     @classmethod
@@ -26,6 +28,8 @@ class Settings:
             burst_count=int(os.getenv("BURST_COUNT", "3")),
             denial_count=int(os.getenv("DENIAL_COUNT", "3")),
             window_seconds=int(os.getenv("WINDOW_SECONDS", "60")),
+            outflow_percent=int(os.getenv("OUTFLOW_PERCENT", "80")),
+            flag_replays=os.getenv("FLAG_REPLAYS", "true") == "true",
             provider=os.getenv("AI_PROVIDER", "demo"),
         )
 
@@ -37,6 +41,7 @@ class Settings:
             and 2 <= self.burst_count <= 6
             and 2 <= self.denial_count <= 6
             and self.large_cents > 0
+            and 1 <= self.outflow_percent <= 100
             and 5 <= self.window_seconds <= 3600
         ):
             raise ValueError("Invalid session or detection settings")

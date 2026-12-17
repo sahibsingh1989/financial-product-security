@@ -5,6 +5,7 @@ from hashlib import sha256
 from sqlalchemy.orm import Session
 
 from app.db import Event, uid
+from app.detection import detect
 
 
 def digest(value: str) -> str:
@@ -20,9 +21,11 @@ def record(
     resource: str | None = None,
     payment=None,
     subject: str | None = None,
+    at=None,
 ) -> Event:
     event = Event(
         id=uid("evt"),
+        created_at=at,
         kind=kind,
         actor_id=actor,
         outcome=outcome,
@@ -34,6 +37,7 @@ def record(
     )
     db.add(event)
     db.flush()
+    detect(db, event)
     return event
 
 
