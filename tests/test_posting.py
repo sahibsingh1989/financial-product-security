@@ -3,7 +3,7 @@ from datetime import timedelta
 from threading import Barrier
 
 import pytest
-from conftest import WRITE, pay, signup, wallet
+from conftest import TEST_PASSPHRASE, WRITE, pay, signup, wallet
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -53,7 +53,7 @@ def test_persisted_balanced_journal_and_history(client, sessions, application):
 def test_authentication_expiry_privilege_and_logout(client, application, sessions):
     with TestClient(application, headers=WRITE) as public:
         assert public.get("/accounts").status_code == 401
-        bad = {"username": "tester", "password": "wrong passphrase"}
+        bad = {"username": "tester", "password": TEST_PASSPHRASE + "-wrong"}
         assert public.post("/auth/login", json=bad).status_code == 401
         assert (
             public.post("/auth/register", json={**bad, "role": "admin"}).status_code
@@ -72,7 +72,7 @@ def test_authentication_expiry_privilege_and_logout(client, application, session
     assert (
         client.post(
             "/auth/login",
-            json={"username": "tester", "password": "fictional passphrase!"},
+            json={"username": "tester", "password": TEST_PASSPHRASE},
         ).status_code
         == 200
     )

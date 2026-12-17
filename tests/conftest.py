@@ -1,6 +1,7 @@
 """Use a disposable schema on a dedicated *_test database. Never reset the demo."""
 
 import os
+import secrets
 from uuid import uuid4
 
 import pytest
@@ -16,6 +17,7 @@ from app.db import User
 from app.main import create_app
 
 WRITE = {"X-Requested-With": "Meridian"}
+TEST_PASSPHRASE = secrets.token_urlsafe(24)
 
 
 @pytest.fixture(scope="session")
@@ -68,7 +70,7 @@ def application(sessions):
 
 def signup(client, name="tester"):
     response = client.post(
-        "/auth/register", json={"username": name, "password": "fictional passphrase!"}
+        "/auth/register", json={"username": name, "password": TEST_PASSPHRASE}
     )
     assert response.status_code == 201, response.text
     return response.json()

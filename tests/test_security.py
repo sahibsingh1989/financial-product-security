@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from conftest import WRITE, pay, signup, wallet
+from conftest import TEST_PASSPHRASE, WRITE, pay, signup, wallet
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -83,7 +83,7 @@ def test_auth_denials_audit_and_replay(reviewer):
         assert (
             c.post(
                 "/auth/login",
-                json={"username": "someone", "password": "private password ABC"},
+                json={"username": "someone", "password": TEST_PASSPHRASE},
             ).status_code
             == 401
         )
@@ -101,7 +101,7 @@ def test_auth_denials_audit_and_replay(reviewer):
     assert len([e for e in result["events"] if e["kind"] == "payment_replay"]) == 2
     assert all(
         term not in json.dumps(result)
-        for term in ["private password", "someone", "repeated-sequence"]
+        for term in [TEST_PASSPHRASE, "someone", "repeated-sequence"]
     )
 
 

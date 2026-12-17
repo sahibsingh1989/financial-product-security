@@ -1,0 +1,46 @@
+name: meridian
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/configure_demo.py first}
+      MERIDIAN_PASSWORD: ${MERIDIAN_PASSWORD:?Run scripts/configure_demo.py first}
+    volumes:
+      - ledger:/var/lib/postgresql/data
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/01-meridian.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  web:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      BIND_HOST: "0.0.0.0"
+      DATABASE_URL: postgresql+psycopg://meridian:${MERIDIAN_PASSWORD:?Missing local database password}@db/meridian
+      TEST_DATABASE_URL: postgresql+psycopg://meridian:${MERIDIAN_PASSWORD:?Missing local database password}@db/meridian_test
+      APP_ENV: ${APP_ENV:-production}
+      DEMO_MODE: ${DEMO_MODE:-false}
+      SESSION_MINUTES: ${SESSION_MINUTES:-60}
+      LARGE_CENTS: ${LARGE_CENTS:-500000}
+      BURST_COUNT: ${BURST_COUNT:-3}
+      DENIAL_COUNT: ${DENIAL_COUNT:-3}
+      WINDOW_SECONDS: ${WINDOW_SECONDS:-60}
+      OUTFLOW_PERCENT: ${OUTFLOW_PERCENT:-80}
+      FLAG_REPLAYS: ${FLAG_REPLAYS:-true}
+      AI_PROVIDER: ${AI_PROVIDER:-demo}
+      AI_URL: ${AI_URL:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+volumes:
+  ledger:
